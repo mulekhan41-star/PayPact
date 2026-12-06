@@ -1,0 +1,43 @@
+{
+  "name": "paypact-vscode",
+  "displayName": "PayPact VS Code Workspace",
+  "description": "Connect an explicitly selected local folder to one project-scoped PayPact authorization.",
+  "version": "0.2.0",
+  "publisher": "paypact",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onUri",
+    "onCommand:paypact.connect",
+    "onCommand:paypact.importProject",
+    "onCommand:paypact.openProject",
+    "onCommand:paypact.disconnect"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "paypact.connect", "title": "PayPact: Connect Account" },
+      { "command": "paypact.importProject", "title": "PayPact: Import Selected Project Folder" },
+      { "command": "paypact.openProject", "title": "PayPact: Open Linked Project in VS Code" },
+      { "command": "paypact.disconnect", "title": "PayPact: Disconnect Account" }
+    ],
+    "configuration": {
+      "title": "PayPact",
+      "properties": {
+        "paypact.apiBaseUrl": {
+          "type": "string",
+          "default": "http://localhost:5000",
+          "description": "PayPact backend origin. Project-specific pairing codes are sent to this server."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "package": "npm exec --yes --package @vscode/vsce -- vsce package"
+  }
+}
