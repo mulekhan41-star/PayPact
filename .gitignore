@@ -1,25 +1,35 @@
+# Dependencies
 node_modules/
-PayPact_Starter/node_modules/
-PayPact_Starter/backend/node_modules/
-PayPact_Starter/dist/
-PayPact_Starter/.env
-PayPact_Starter/backend/.env
-PayPact_Starter/backend/prisma/*.db
-PayPact_Starter/backend/prisma/*.db-journal
-PayPact_Starter/backend/private_uploads/
-PayPact_Starter/vscode-extension/*.vsix
-.DS_Store
+**/node_modules/
 
-# PayPact security and generated files
+# Build output
+dist/
+**/dist/
+
+# Environment files and secrets
 .env
 .env.*
 !.env.example
 **/.env
 **/.env.*
 !**/.env.example
-**/node_modules/
-**/dist/
-**/*.db
-**/*.db-journal
-**/*.backup-*
+
+# Database files
+*.db
+*.db-journal
+*.backup-*
+
+# Private uploads
+private_uploads/
 **/private_uploads/
+
+# VS Code extension packages
+*.vsix
+PayPact_Starter/vscode-extension/*.vsix
+
+# System files
+.DS_Store
+
+# Logs
+*.log
+npm-debug.log*
