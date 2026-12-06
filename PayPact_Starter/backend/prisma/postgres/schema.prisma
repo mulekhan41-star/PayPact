@@ -1,0 +1,698 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  CLIENT
+  FREELANCER
+}
+
+enum ProjectStatus {
+  OPEN
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum MilestoneStatus {
+  PENDING
+  SUBMITTED
+  APPROVED
+  REVISION_REQUESTED
+}
+
+enum FundingStatus {
+  UNFUNDED
+  DEMO_FUNDED
+  PARTIALLY_RELEASED
+  FULLY_RELEASED
+}
+
+enum MilestonePaymentStatus {
+  UNFUNDED
+  DEMO_FUNDED
+  RELEASED
+}
+
+enum ProjectPhaseStatus {
+  LOCKED
+  READY_TO_START
+  IN_PROGRESS
+  SUBMITTED
+  REVISION_REQUESTED
+  APPROVED
+  COMPLETED
+}
+
+enum PhasePaymentStatus {
+  NOT_RELEASED
+  PENDING
+  RELEASED
+  FAILED
+}
+
+enum PaymentLedgerType {
+  FUNDING
+  RELEASE
+  FAILED
+}
+
+enum PaymentTransactionType {
+  FUNDING
+  RELEASE
+}
+
+enum SubmissionStatus {
+  SUBMITTED
+  APPROVED
+  REVISION_REQUESTED
+  REJECTED
+}
+
+enum VSCodeConnectionStatus {
+  NOT_CONNECTED
+  CONNECTED
+  DISCONNECTED
+}
+
+enum WorkspaceConnectionStatus {
+  PENDING
+  CONNECTED
+  DISCONNECTED
+  REVOKED
+}
+
+enum DeploymentStatus {
+  BLOCKED_CONFIGURATION
+  QUEUED
+  BUILDING
+  DEPLOYED
+  FAILED
+}
+
+enum PaymentStatus {
+  PENDING_APPROVAL
+  AVAILABLE
+  PAYOUT_PENDING
+  PAID
+  FAILED
+}
+
+enum PayoutStatus {
+  NOT_CONFIGURED
+  PROCESSING
+  PAID
+  FAILED
+  CANCELLED
+}
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  emailVerified Boolean  @default(true)
+  passwordHash String
+  role         UserRole
+  googleId     String?  @unique
+  authProvider String   @default("local")
+  bio          String?
+  phone        String?
+  website      String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  clientProfile                    ClientProfile?
+  freelancerProfile                FreelancerProfile?
+  clientProjects                    Project[]                 @relation("ClientProjects")
+  freelancerProjects                Project[]                 @relation("FreelancerProjects")
+  notifications                     Notification[]
+  projectEvents                     ProjectEvent[]
+  transactions                      PaymentTransaction[]
+  submissions                       ProjectSubmission[]       @relation("FreelancerSubmissions")
+  vscodeConnection                  VSCodeConnection?
+  vscodePairings                    VSCodePairing[]
+  workspaceCodes                    ProjectWorkspaceCode[]    @relation("WorkspaceCodeFreelancer")
+  workspaceAuthorizations           WorkspaceAuthorization[]  @relation("WorkspaceAuthorizationUser")
+  workspaceFreelancerAuthorizations WorkspaceAuthorization[]  @relation("WorkspaceAuthorizationFreelancer")
+  workspaceConnections              WorkspaceConnection[]
+  workspaceActivities               WorkspaceActivity[]
+  deployments                       Deployment[]
+  payments                          Payment[]
+  beneficiaries                     BankBeneficiary[]
+  payouts                           Payout[]
+  reviewedPhaseSubmissions          PhaseSubmissionRevision[] @relation("PhaseSubmissionReviewer")
+  phaseSubmissions                  PhaseSubmission[]         @relation("PhaseSubmissionFreelancer")
+  phasePayments                     PhasePayment[]
+  paymentLedger                     PaymentLedger[]
+  emailVerification                 EmailVerification?
+  passwordResetOtps                 PasswordResetOtp[]
+}
+
+model ClientProfile {
+  id                 String   @id @default(cuid())
+  userId             String   @unique
+  companyName        String
+  businessType       String
+  businessAddress    String
+  city               String
+  state              String
+  country            String
+  website            String?
+  whatsappNumber     String?
+  companyDescription String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model FreelancerProfile {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  professionalTitle String
+  biography       String?
+  skills          String   @default("[]")
+  experienceLevel String
+  address         String
+  city            String
+  state           String
+  country         String
+  portfolioUrl    String?
+  githubUrl       String?
+  linkedinUrl     String?
+  whatsappNumber  String?
+  allowClientEmailVisibility Boolean @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model EmailVerification {
+  id         String    @id @default(cuid())
+  userId     String    @unique
+  otpHash    String
+  expiresAt  DateTime
+  attempts   Int       @default(0)
+  verifiedAt DateTime?
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt, consumedAt])
+}
+
+model PasswordResetOtp {
+  id        String    @id @default(cuid())
+  userId    String
+  channel   String
+  otpHash   String
+  expiresAt DateTime
+  attempts  Int       @default(0)
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, channel, createdAt])
+  @@index([expiresAt, usedAt])
+}
+
+model Project {
+  id            String        @id @default(cuid())
+  title         String
+  description   String
+  budget        Float
+  deadline      DateTime?
+  status        ProjectStatus @default(OPEN)
+  fundingStatus FundingStatus @default(UNFUNDED)
+  clientId      String
+  freelancerId  String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  client                  User                     @relation("ClientProjects", fields: [clientId], references: [id])
+  freelancer              User?                    @relation("FreelancerProjects", fields: [freelancerId], references: [id])
+  milestones              Milestone[]
+  events                  ProjectEvent[]
+  transactions            PaymentTransaction[]
+  submissions             ProjectSubmission[]
+  deployments             Deployment[]
+  vscodeConnections       VSCodeConnection[]
+  workspaceCode           ProjectWorkspaceCode?
+  workspaceAuthorizations WorkspaceAuthorization[]
+  workspaceConnections    WorkspaceConnection[]
+  workspaceActivities     WorkspaceActivity[]
+  payments                Payment[]
+  payouts                 Payout[]
+  phases                  ProjectPhase[]
+  phaseSubmissions        PhaseSubmission[]
+  phasePayments           PhasePayment[]
+  paymentLedger           PaymentLedger[]
+  notifications           Notification[]
+}
+
+model Milestone {
+  id             String                 @id @default(cuid())
+  title          String
+  description    String?
+  amount         Float
+  dueDate        DateTime?
+  status         MilestoneStatus        @default(PENDING)
+  paymentStatus  MilestonePaymentStatus @default(UNFUNDED)
+  submissionNote String?
+  revisionNote   String?
+  projectId      String
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
+
+  project      Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  transactions PaymentTransaction[]
+  submissions  ProjectSubmission[]
+  payments     Payment[]
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  title     String
+  message   String
+  type      String    @default("GENERAL")
+  readAt    DateTime?
+  userId    String
+  projectId String?
+  phaseId   String?
+  createdAt DateTime  @default(now())
+
+  user    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project Project?      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  phase   ProjectPhase? @relation(fields: [phaseId, projectId], references: [id, projectId], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([projectId, phaseId])
+}
+
+model ProjectEvent {
+  id        String   @id @default(cuid())
+  message   String
+  projectId String
+  actorId   String
+  createdAt DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  actor   User    @relation(fields: [actorId], references: [id], onDelete: Restrict)
+}
+
+model PaymentTransaction {
+  id          String                 @id @default(cuid())
+  type        PaymentTransactionType
+  amount      Float
+  fee         Float                  @default(0)
+  mode        String                 @default("DEMO")
+  status      String
+  projectId   String
+  milestoneId String?
+  userId      String
+  createdAt   DateTime               @default(now())
+
+  project       Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  milestone     Milestone?     @relation(fields: [milestoneId], references: [id], onDelete: SetNull)
+  phasePayment  PhasePayment?
+  paymentLedger PaymentLedger?
+  user          User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+}
+
+model ProjectSubmission {
+  id           String                 @id @default(cuid())
+  title        String
+  description  String
+  liveUrl      String?
+  githubUrl    String?
+  demoUrl      String?
+  notes        String?
+  status       SubmissionStatus       @default(SUBMITTED)
+  projectId    String
+  milestoneId  String
+  freelancerId String
+  submittedAt  DateTime               @default(now())
+  reviewedAt   DateTime?
+  project      Project                @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  milestone    Milestone              @relation(fields: [milestoneId], references: [id], onDelete: Cascade)
+  freelancer   User                   @relation("FreelancerSubmissions", fields: [freelancerId], references: [id], onDelete: Restrict)
+  attachments  SubmissionAttachment[]
+
+  @@index([projectId, submittedAt])
+  @@index([milestoneId, status])
+  @@index([freelancerId, submittedAt])
+}
+
+model ProjectPhase {
+  id                   String             @id @default(cuid())
+  projectId            String
+  phaseNumber          Int
+  title                String
+  description          String
+  amount               Float
+  startDate            DateTime
+  deadline             DateTime
+  expectedDeliverables String
+  acceptanceCriteria   String
+  referenceFiles       String?
+  status               ProjectPhaseStatus @default(LOCKED)
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+  project              Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  submissions          PhaseSubmission[]
+  payment              PhasePayment?
+  ledgerEntries        PaymentLedger[]
+  notifications        Notification[]
+
+  @@unique([projectId, phaseNumber])
+  @@unique([id, projectId])
+  @@index([projectId, status])
+}
+
+model PhaseSubmission {
+  id                   String                      @id @default(cuid())
+  projectId            String
+  phaseId              String
+  freelancerId         String
+  previousSubmissionId String?
+  title                String
+  description          String
+  githubUrl            String?
+  liveUrl              String?
+  demoUrl              String?
+  notes                String?
+  status               SubmissionStatus            @default(SUBMITTED)
+  submittedAt          DateTime                    @default(now())
+  reviewedAt           DateTime?
+  project              Project                     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  phase                ProjectPhase                @relation(fields: [phaseId, projectId], references: [id, projectId], onDelete: Cascade)
+  freelancer           User                        @relation("PhaseSubmissionFreelancer", fields: [freelancerId], references: [id], onDelete: Restrict)
+  previousSubmission   PhaseSubmission?            @relation("PhaseSubmissionHistory", fields: [previousSubmissionId], references: [id], onDelete: SetNull)
+  nextSubmissions      PhaseSubmission[]           @relation("PhaseSubmissionHistory")
+  revisions            PhaseSubmissionRevision[]
+  attachments          PhaseSubmissionAttachment[]
+
+  @@unique([id, projectId, phaseId])
+  @@index([projectId, phaseId, submittedAt])
+  @@index([freelancerId, submittedAt])
+}
+
+model PhaseSubmissionRevision {
+  id           String          @id @default(cuid())
+  submissionId String
+  reviewerId   String
+  action       String
+  note         String
+  createdAt    DateTime        @default(now())
+  submission   PhaseSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  reviewer     User            @relation("PhaseSubmissionReviewer", fields: [reviewerId], references: [id], onDelete: Restrict)
+
+  @@index([submissionId, createdAt])
+}
+
+model PhaseSubmissionAttachment {
+  id           String          @id @default(cuid())
+  originalName String
+  storageName  String          @unique
+  mimeType     String
+  size         Int
+  submissionId String
+  createdAt    DateTime        @default(now())
+  submission   PhaseSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+
+  @@index([submissionId])
+}
+
+model PhasePayment {
+  id                   String              @id @default(cuid())
+  projectId            String
+  phaseId              String              @unique
+  freelancerId         String
+  amount               Float
+  status               PhasePaymentStatus  @default(NOT_RELEASED)
+  mode                 String              @default("DEMO")
+  idempotencyKey       String              @unique
+  paymentTransactionId String?             @unique
+  failureMessage       String?
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+  releasedAt           DateTime?
+  project              Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  phase                ProjectPhase        @relation(fields: [phaseId, projectId], references: [id, projectId], onDelete: Cascade)
+  freelancer           User                @relation(fields: [freelancerId], references: [id], onDelete: Restrict)
+  paymentTransaction   PaymentTransaction? @relation(fields: [paymentTransactionId], references: [id], onDelete: SetNull)
+  ledgerEntries        PaymentLedger[]
+
+  @@unique([id, projectId, phaseId])
+  @@unique([phaseId, projectId])
+  @@index([projectId, status])
+}
+
+model PaymentLedger {
+  id             String              @id @default(cuid())
+  projectId      String
+  phaseId        String?
+  phasePaymentId String?
+  userId         String
+  transactionId  String?             @unique
+  type           PaymentLedgerType
+  amount         Float
+  fee            Float               @default(0)
+  mode           String              @default("DEMO")
+  status         String
+  idempotencyKey String              @unique
+  createdAt      DateTime            @default(now())
+  project        Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  phase          ProjectPhase?       @relation(fields: [phaseId, projectId], references: [id, projectId], onDelete: Cascade)
+  phasePayment   PhasePayment?       @relation(fields: [phasePaymentId, projectId, phaseId], references: [id, projectId, phaseId], onDelete: Cascade)
+  user           User                @relation(fields: [userId], references: [id], onDelete: Restrict)
+  transaction    PaymentTransaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+
+  @@index([projectId, phaseId, createdAt])
+  @@index([userId, createdAt])
+}
+
+model SubmissionAttachment {
+  id           String            @id @default(cuid())
+  originalName String
+  storageName  String            @unique
+  mimeType     String
+  size         Int
+  submissionId String
+  createdAt    DateTime          @default(now())
+  submission   ProjectSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+
+  @@index([submissionId])
+}
+
+model VSCodePairing {
+  id        String    @id @default(cuid())
+  codeHash  String    @unique
+  userId    String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+}
+
+model VSCodeConnection {
+  id              String                 @id @default(cuid())
+  userId          String                 @unique
+  status          VSCodeConnectionStatus @default(NOT_CONNECTED)
+  tokenHash       String?
+  hostName        String?
+  projectName     String?
+  projectId       String?
+  repositoryUrl   String?
+  technology      String?
+  buildScript     String?
+  outputDirectory String?
+  dependencyNames String?
+  fileCount       Int?
+  fileList        String?
+  lastSyncAt      DateTime?
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+  user            User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project         Project?               @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  @@index([projectId, status])
+}
+
+model ProjectWorkspaceCode {
+  id             String                   @id @default(cuid())
+  projectId      String                   @unique
+  freelancerId   String
+  codeHash       String                   @unique
+  createdAt      DateTime                 @default(now())
+  expiresAt      DateTime
+  usedAt         DateTime?
+  revokedAt      DateTime?
+  submittedAt    DateTime?
+  project        Project                  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  freelancer     User                     @relation("WorkspaceCodeFreelancer", fields: [freelancerId], references: [id], onDelete: Cascade)
+  authorizations WorkspaceAuthorization[]
+
+  @@index([freelancerId, expiresAt])
+}
+
+model WorkspaceAuthorization {
+  id               String               @id @default(cuid())
+  codeId           String
+  projectId        String
+  userId           String
+  freelancerId     String
+  workspaceId      String
+  accessTokenHash  String               @unique
+  refreshTokenHash String               @unique
+  accessExpiresAt  DateTime
+  expiresAt        DateTime
+  createdAt        DateTime             @default(now())
+  lastUsedAt       DateTime?
+  revokedAt        DateTime?
+  code             ProjectWorkspaceCode @relation(fields: [codeId], references: [id], onDelete: Cascade)
+  project          Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user             User                 @relation("WorkspaceAuthorizationUser", fields: [userId], references: [id], onDelete: Cascade)
+  freelancer       User                 @relation("WorkspaceAuthorizationFreelancer", fields: [freelancerId], references: [id], onDelete: Cascade)
+  connection       WorkspaceConnection?
+  activities       WorkspaceActivity[]
+
+  @@index([projectId, freelancerId, revokedAt, expiresAt])
+}
+
+model WorkspaceConnection {
+  id              String                    @id @default(cuid())
+  authorizationId String                    @unique
+  projectId       String
+  userId          String
+  workspaceId     String
+  editorName      String
+  folderName      String?
+  status          WorkspaceConnectionStatus @default(PENDING)
+  connectedAt     DateTime?
+  disconnectedAt  DateTime?
+  lastSyncAt      DateTime?
+  createdAt       DateTime                  @default(now())
+  updatedAt       DateTime                  @updatedAt
+  authorization   WorkspaceAuthorization    @relation(fields: [authorizationId], references: [id], onDelete: Cascade)
+  project         Project                   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user            User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, userId, status])
+}
+
+model WorkspaceActivity {
+  id              String                  @id @default(cuid())
+  projectId       String
+  userId          String
+  authorizationId String?
+  action          String
+  details         String?
+  createdAt       DateTime                @default(now())
+  project         Project                 @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user            User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  authorization   WorkspaceAuthorization? @relation(fields: [authorizationId], references: [id], onDelete: SetNull)
+
+  @@index([projectId, createdAt])
+  @@index([userId, createdAt])
+}
+
+model Deployment {
+  id         String           @id @default(cuid())
+  projectId  String
+  userId     String
+  provider   String
+  status     DeploymentStatus @default(BLOCKED_CONFIGURATION)
+  technology String?
+  siteUrl    String?
+  logSummary String
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+  project    Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user       User             @relation(fields: [userId], references: [id], onDelete: Restrict)
+  logs       DeploymentLog[]
+
+  @@index([projectId, createdAt])
+  @@index([userId, createdAt])
+}
+
+model DeploymentLog {
+  id           String     @id @default(cuid())
+  deploymentId String
+  stage        String
+  message      String
+  createdAt    DateTime   @default(now())
+  deployment   Deployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+
+  @@index([deploymentId, createdAt])
+}
+
+model BankBeneficiary {
+  id                 String   @id @default(cuid())
+  userId             String
+  bankName           String
+  accountLastFour    String
+  ifsc               String
+  verificationStatus String   @default("NOT_VERIFIED")
+  providerReference  String?
+  isActive           Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  payouts            Payout[]
+
+  @@index([userId, isActive])
+}
+
+model Payment {
+  id           String        @id @default(cuid())
+  projectId    String
+  milestoneId  String        @unique
+  freelancerId String
+  grossAmount  Float
+  platformFee  Float
+  netAmount    Float
+  status       PaymentStatus @default(AVAILABLE)
+  currency     String        @default("INR")
+  mode         String        @default("DEMO")
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  project      Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  milestone    Milestone     @relation(fields: [milestoneId], references: [id], onDelete: Restrict)
+  freelancer   User          @relation(fields: [freelancerId], references: [id], onDelete: Restrict)
+  payout       Payout?
+
+  @@index([freelancerId, status])
+  @@index([projectId, createdAt])
+}
+
+model Payout {
+  id                String          @id @default(cuid())
+  paymentId         String          @unique
+  projectId         String
+  freelancerId      String
+  beneficiaryId     String
+  amount            Float
+  status            PayoutStatus    @default(NOT_CONFIGURED)
+  mode              String          @default("DEMO")
+  idempotencyKey    String          @unique
+  providerReference String?         @unique
+  providerStatus    String?
+  message           String
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  payment           Payment         @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  project           Project         @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  freelancer        User            @relation(fields: [freelancerId], references: [id], onDelete: Restrict)
+  beneficiary       BankBeneficiary @relation(fields: [beneficiaryId], references: [id], onDelete: Restrict)
+
+  @@index([freelancerId, status, createdAt])
+}
