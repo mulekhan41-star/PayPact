@@ -13,7 +13,10 @@ export async function apiRequest(endpoint, options = {}) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     if (response.status === 401 && token) logoutUser();
-    throw new Error(data.message || "Something went wrong.");
+    const error = new Error(data.message || "Something went wrong.");
+    error.status = response.status;
+    error.data = data;
+    throw error;
   }
   return data;
 }
@@ -194,6 +197,13 @@ export async function addMilestone(projectId, milestoneData) {
 
 export async function acceptProject(projectId) {
   return apiRequest(`/api/projects/${projectId}/accept`, { method: "PATCH" });
+}
+
+export async function assignFreelancer(projectId, freelancerId) {
+  return apiRequest(`/api/projects/${projectId}/assign`, {
+    method: "PATCH",
+    body: JSON.stringify({ freelancerId }),
+  });
 }
 
 export async function reassignProject(projectId) {

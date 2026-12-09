@@ -15,7 +15,9 @@ export function requireAuth(req, res, next) {
 
   try {
     const claims = jwt.verify(token, process.env.JWT_SECRET);
-    if (claims.purpose) throw new Error("Non-session token.");
+    if (claims.purpose || !claims.userId || !["CLIENT", "FREELANCER"].includes(claims.role)) {
+      throw new Error("Invalid session token.");
+    }
     req.user = claims;
     next();
   } catch {

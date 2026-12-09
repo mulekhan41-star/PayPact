@@ -25,13 +25,13 @@ export default function ForgotPasswordPage({ onBack }) {
   const otpRefs = useRef([]);
 
   useEffect(() => {
-    if (step !== 1 || secondsLeft <= 0 && resendLeft <= 0) return undefined;
+    if (step !== 1 || (secondsLeft <= 0 && resendLeft <= 0)) return undefined;
     const timer = window.setInterval(() => {
       setSecondsLeft(value => Math.max(0, value - 1));
       setResendLeft(value => Math.max(0, value - 1));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [step, secondsLeft, resendLeft]);
+  }, [step, secondsLeft > 0 || resendLeft > 0]);
 
   useEffect(() => {
     if (step === 1) otpRefs.current[0]?.focus();
@@ -74,7 +74,7 @@ export default function ForgotPasswordPage({ onBack }) {
   async function verifyCode(event) {
     event.preventDefault();
     setError("");
-    if (otp.length !== 6) {
+    if (otp.some(digit => !digit)) {
       setError("Enter the 6-digit code.");
       return;
     }

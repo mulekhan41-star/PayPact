@@ -406,6 +406,10 @@ router.patch("/projects/:projectId/phases/:phaseId/submissions/:submissionId/rev
       if (!current.count || !phaseUpdated.count) return null;
 
       if (input.data.action !== "APPROVE") {
+        await tx.projectWorkspaceCode.updateMany({
+          where: { projectId: submission.projectId, submittedAt: { not: null } },
+          data: { submittedAt: null, revokedAt: now }
+        });
         await tx.phaseSubmissionRevision.create({
           data: {
             submissionId: submission.id,
@@ -648,7 +652,7 @@ router.post("/projects/:projectId/phases/:phaseId/payment/retry", requireAuth, a
       await tx.project.update({
         where: { id: phase.projectId },
         data: {
-          fundingStatus: releasedTotal >= phase.project.budget ? "FULLY_RELEASED" : "PARTIALLY_RELEASED",
+          fundingStatus: Math.round(releasedTotal * 100) >= Math.round(phase.project.budget * 100) ? "FULLY_RELEASED" : "PARTIALLY_RELEASED",
           ...(allComplete ? { status: "COMPLETED" } : {})
         }
       });

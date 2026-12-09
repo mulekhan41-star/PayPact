@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 
-const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
+const googleClientId = String(import.meta.env.VITE_GOOGLE_CLIENT_ID || "").trim();
 let warnedMissingGoogleClientId = false;
 
 export default function GoogleSignInButton({ onCredential, dividerText, className = "" }) {
@@ -27,6 +27,7 @@ export default function GoogleSignInButton({ onCredential, dividerText, classNam
       googleIdentity.initialize({
         client_id: googleClientId,
         auto_select: false,
+        ux_mode: "popup",
         context: "signin",
         callback: async response => {
           if (!response.credential) {
@@ -51,15 +52,20 @@ export default function GoogleSignInButton({ onCredential, dividerText, classNam
         shape: "rectangular",
         text: "continue_with",
         logo_alignment: "left",
-        width: Math.min(380, buttonRef.current.clientWidth || 380)
+        width: Math.max(220, Math.min(380, buttonRef.current.clientWidth || 380))
       });
     };
 
     const existing = document.querySelector('script[data-paypact-gis="true"]');
+    const handleScriptError = () => {
+      document.querySelector('script[data-paypact-gis="true"]')?.remove();
+      if (active) setError("Google sign-in could not be loaded. Please use email and password.");
+    };
     if (window.google?.accounts?.id) {
       renderGoogleButton();
     } else if (existing) {
       existing.addEventListener("load", renderGoogleButton, { once: true });
+      existing.addEventListener("error", handleScriptError, { once: true });
     } else {
       const script = document.createElement("script");
       script.src = "https://accounts.google.com/gsi/client";
@@ -67,14 +73,14 @@ export default function GoogleSignInButton({ onCredential, dividerText, classNam
       script.defer = true;
       script.dataset.paypactGis = "true";
       script.addEventListener("load", renderGoogleButton, { once: true });
-      script.addEventListener("error", () => {
-        if (active) setError("Google sign-in could not be loaded. Please use email and password.");
-      }, { once: true });
+      script.addEventListener("error", handleScriptError, { once: true });
       document.head.appendChild(script);
     }
 
     return () => {
       active = false;
+      existing?.removeEventListener("load", renderGoogleButton);
+      existing?.removeEventListener("error", handleScriptError);
       buttonRef.current?.replaceChildren();
     };
   }, []);

@@ -36,23 +36,47 @@ const app = express();
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const frontendDist = resolve(currentDir, "../../dist");
 const isProduction = process.env.NODE_ENV === "production";
+const configuredCorsOrigins = new Set(
+  [process.env.CORS_ORIGIN, process.env.CLIENT_URL, ...(isProduction ? [] : ["http://localhost:5173", "http://127.0.0.1:5173"])]
+    .flatMap(value => String(value || "").split(","))
+    .map(origin => origin.trim().replace(/\/+$/, ""))
+    .filter(Boolean)
+);
 
 app.disable("x-powered-by");
+app.set("trust proxy", Number(process.env.TRUST_PROXY ?? (isProduction ? 1 : 0)));
 app.use(helmet({
   contentSecurityPolicy: isProduction ? {
     directives: {
-      scriptSrc: ["'self'", "https://accounts.google.com/gsi/client"],
-      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+      scriptSrc: ["'self'", "https://accounts.google.com/gsi/client", "https://accounts.google.com/gsi/"],
+      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com", "https://accounts.google.com/gsi/style"],
       styleSrcAttr: ["'unsafe-inline'"],
       fontSrc: ["'self'", "https://fonts.gstatic.com", "data:"],
-      imgSrc: ["'self'", "data:", "blob:"],
-      connectSrc: ["'self'", "https://accounts.google.com"],
-      frameSrc: ["https://accounts.google.com"],
+      imgSrc: ["'self'", "data:", "blob:", "https://*.googleusercontent.com"],
+      connectSrc: ["'self'", "https://accounts.google.com", "https://accounts.google.com/gsi/"],
+      frameSrc: ["https://accounts.google.com", "https:"],
       upgradeInsecureRequests: null
     }
   } : false,
-  crossOriginEmbedderPolicy: false
+  crossOriginEmbedderPolicy: false,
+  crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" }
 }));
+app.use("/api", (req, res, next) => {
+  const origin = req.headers.origin;
+  if (!origin) return next();
+  const normalizedOrigin = origin.replace(/\/+$/, "");
+  const requestHostOrigin = `${req.protocol}://${req.get("host")}`;
+  if (normalizedOrigin === requestHostOrigin || configuredCorsOrigins.has(normalizedOrigin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Authorization,Content-Type");
+    if (req.method === "OPTIONS") return res.status(204).end();
+    return next();
+  }
+  if (req.method === "OPTIONS") return res.status(403).json({ message: "Origin not allowed." });
+  return res.status(403).json({ message: "Origin not allowed." });
+});
 app.use(express.json({ limit: "1mb" }));
 
 const apiLimiter = rateLimit({

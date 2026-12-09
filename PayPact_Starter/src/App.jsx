@@ -28,6 +28,7 @@ export default function App() {
     }
   });
   const [googleRegistration, setGoogleRegistration] = useState(null);
+  const [needsVerificationEmail, setNeedsVerificationEmail] = useState("");
   const [authChecking, setAuthChecking] = useState(() => Boolean(localStorage.getItem("paypact_token")));
 
   useEffect(() => {
@@ -56,6 +57,7 @@ export default function App() {
   function openAuth(type, initialRegistration = null) {
     if (window.location.pathname === "/forgot-password") window.history.pushState({}, "", "/");
     setGoogleRegistration(initialRegistration);
+    setNeedsVerificationEmail("");
     setScreen(type);
     setError("");
   }
@@ -69,6 +71,7 @@ export default function App() {
   async function handleAuth(event, registrationData) {
     event.preventDefault();
     setError("");
+    setNeedsVerificationEmail("");
     setLoading(true);
     try {
       const result = screen === "register"
@@ -80,6 +83,9 @@ export default function App() {
       notify(screen === "register" ? "Your PayPact account is ready." : "Welcome back to your workspace.");
     } catch (authError) {
       const message = authError.message || "Authentication failed.";
+      if (authError.status === 403 && authError.data?.needsVerification) {
+        setNeedsVerificationEmail(authError.data.email || email.trim().toLowerCase());
+      }
       setError(message);
       notify(message, "error");
     } finally {
@@ -130,6 +136,14 @@ export default function App() {
               error={error}
               loading={loading}
               onSubmit={handleAuth}
+              onSessionVerified={session => {
+                setUser(session.user);
+                setNeedsVerificationEmail("");
+                setPassword("");
+                setScreen("dashboard");
+                notify("Email verified. Welcome to your workspace.");
+              }}
+              needsVerificationEmail={needsVerificationEmail}
               onGoogleAuth={handleGoogleAuth}
               onGoogleRegister={(role, googleProfile, googleCredential) => openAuth("register", { ...googleProfile, role, googleCredential })}
               onForgotPassword={openForgotPassword}

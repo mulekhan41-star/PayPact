@@ -11,6 +11,7 @@ import {
   addMilestone,
   approveMilestone,
   addDemoBeneficiary,
+  assignFreelancer,
   cancelProject,
   createProject,
   configureProjectPhases,
@@ -41,7 +42,7 @@ import {
   apiFileRequest,
   updateProfile
 } from "./api";
-import { Modal } from "./components/ui";
+import { Modal, useToast } from "./components/ui";
 
 const DashboardInsights = lazy(() => import("./components/DashboardInsights"));
 
@@ -83,17 +84,19 @@ const phaseDefaultsThrough = (previousDeadline, projectDeadline, count) => {
   firstDay.setHours(0, 0, 0, 0);
   const lastDay = new Date(projectDeadline);
   lastDay.setHours(0, 0, 0, 0);
-  const daysAvailable = Math.floor((lastDay - firstDay) / 86400000) + 1;
+  const daysAvailable = Math.max(count, Math.floor((lastDay - firstDay) / 86400000) + 1);
   const daysPerPhase = Math.max(1, Math.floor(daysAvailable / count));
   return Array.from({ length: count }, (_, index) => {
     const start = new Date(firstDay);
     start.setDate(start.getDate() + index * daysPerPhase);
+    const clampedStart = start > lastDay ? new Date(lastDay) : start;
     const deadline = new Date(firstDay);
     deadline.setDate(deadline.getDate() + (index === count - 1 ? daysAvailable - 1 : (index + 1) * daysPerPhase - 1));
+    const clampedDeadline = deadline > lastDay ? new Date(lastDay) : deadline < clampedStart ? new Date(clampedStart) : deadline;
     return {
       ...emptyPhase(index),
-      startDate: toDateInput(start),
-      deadline: toDateInput(deadline)
+      startDate: toDateInput(clampedStart),
+      deadline: toDateInput(clampedDeadline)
     };
   });
 };
@@ -168,6 +171,7 @@ function SecureAttachment({ attachment, image = false, endpoint = "/api/submissi
 }
 
 export default function Dashboard({ user, onLogout, onUserUpdated }) {
+  const notify = useToast();
   const reduceMotion = useReducedMotionSafe();
   const [projects, setProjects] = useState([]);
   const [available, setAvailable] = useState([]);
@@ -206,6 +210,11 @@ export default function Dashboard({ user, onLogout, onUserUpdated }) {
   const [adminConfirmation, setAdminConfirmation] = useState("");
   const [adminCleanupError, setAdminCleanupError] = useState("");
   const [adminCleanupResult, setAdminCleanupResult] = useState(null);
+  const [assignFreelancerByProject, setAssignFreelancerByProject] = useState({});
+  const [assignProjectByFreelancer, setAssignProjectByFreelancer] = useState({});
+  const [reviewDialog, setReviewDialog] = useState(null);
+  const [reviewNote, setReviewNote] = useState("");
+  const [reviewDialogError, setReviewDialogError] = useState("");
   const [projectForm, setProjectForm] = useState({
     title: "",
     description: "",
@@ -269,9 +278,12 @@ export default function Dashboard({ user, onLogout, onUserUpdated }) {
     try {
       await action();
       setMessage(successText);
+      if (successText) notify(successText);
       await loadDashboard();
     } catch (err) {
-      setError(err.message || "Unable to complete that action.");
+      const msg = err.message || "Unable to complete that action.";
+      setError(msg);
+      notify(msg, "error");
     } finally {
       setBusy(false);
     }
@@ -342,9 +354,12 @@ export default function Dashboard({ user, onLogout, onUserUpdated }) {
       setProjectForm({ title: "", description: "", budget: "", deadline: "", phases: [emptyPhase(0), emptyPhase(1), emptyPhase(2)] });
       setShowCreate(false);
       setMessage("Project created.");
+      notify("Project created.");
       await loadDashboard();
     } catch (err) {
-      setError(err.message || "Unable to create project.");
+      const msg = err.message || "Unable to create project.";
+      setError(msg);
+      notify(msg, "error");
     } finally {
       setBusy(false);
     }
@@ -416,19 +431,50 @@ export default function Dashboard({ user, onLogout, onUserUpdated }) {
     }, "Completed work submitted. The client can now review the preview.");
   }
 
-  async function handleReviewSubmission(submission, action) {
-    let note = "";
-    if (action !== "APPROVE") {
-      note = window.prompt(action === "REJECT" ? "Why are you rejecting this submission?" : "What needs to be revised?");
-      if (note === null) return;
-      if (note.trim().length < 3) {
-        setError("Enter a review note with at least 3 characters.");
-        return;
-      }
-    } else if (!window.confirm("Approve this milestone? The demo ledger will record an approval and earnings entry. No money will be transferred.")) {
+  function openReviewDialog(config) {
+    setReviewNote("");
+    setReviewDialogError("");
+    setReviewDialog(config);
+  }
+
+  async function submitReviewDialog(event) {
+    event.preventDefault();
+    if (!reviewDialog) return;
+    const trimmed = reviewNote.trim();
+    if (reviewDialog.requiresNote && trimmed.length < 3) {
+      setReviewDialogError("Enter review feedback with at least 3 characters.");
       return;
     }
-    await runAction(() => reviewProjectSubmission(submission.id, action, note.trim()), action === "APPROVE" ? "Submission approved. Demo earnings recorded; no transfer was made." : action === "REJECT" ? "Submission rejected and the freelancer was notified." : "Revision requested and the freelancer was notified.");
+    const current = reviewDialog;
+    setReviewDialog(null);
+    setReviewNote("");
+    setReviewDialogError("");
+    await current.onConfirm(trimmed);
+  }
+
+  async function handleReviewSubmission(submission, action) {
+    openReviewDialog({
+      title: action === "APPROVE"
+        ? "Approve milestone submission"
+        : action === "REJECT"
+          ? "Reject milestone submission"
+          : "Request milestone revision",
+      description: action === "APPROVE"
+        ? "Approve this milestone? The demo ledger will record an approval and earnings entry. No money will be transferred."
+        : action === "REJECT"
+          ? "Provide clear feedback explaining why this submission is being rejected."
+          : "Describe what needs to be revised before resubmission.",
+      requiresNote: action !== "APPROVE",
+      confirmLabel: action === "APPROVE" ? "Approve & release" : action === "REJECT" ? "Reject submission" : "Request revision",
+      onConfirm: note => runAction(
+        () => reviewProjectSubmission(submission.id, action, note),
+        action === "APPROVE"
+          ? "Submission approved. Demo earnings recorded; no transfer was made."
+          : action === "REJECT"
+            ? "Submission rejected and the freelancer was notified."
+            : "Revision requested and the freelancer was notified."
+      )
+    });
   }
 
   async function handlePhaseSubmission(event, projectId, phaseId) {
@@ -507,28 +553,43 @@ export default function Dashboard({ user, onLogout, onUserUpdated }) {
   }
 
   async function handlePhaseReview(projectId, phase, submission, action) {
-    let note = "";
-    if (action !== "APPROVE") {
-      note = window.prompt(action === "REJECT" ? "Why are you rejecting this phase submission?" : "What must be revised?");
-      if (note === null) return;
-      if (note.trim().length < 3) {
-        setError("Enter review feedback with at least 3 characters.");
-        return;
-      }
-    } else if (!window.confirm("Approve this phase and record its demo payment release? No real money is held or transferred.")) {
+    openReviewDialog({
+      title: action === "APPROVE"
+        ? `Approve Phase ${phase.phaseNumber}`
+        : action === "REJECT"
+          ? `Reject Phase ${phase.phaseNumber} submission`
+          : `Request revision for Phase ${phase.phaseNumber}`,
+      description: action === "APPROVE"
+        ? "Approve this phase and record its demo payment release? No real money is held or transferred."
+        : action === "REJECT"
+          ? "Explain why this phase submission is being rejected."
+          : "Describe what must be revised before the freelancer resubmits.",
+      requiresNote: action !== "APPROVE",
+      confirmLabel: action === "APPROVE" ? "Approve & release" : action === "REJECT" ? "Reject submission" : "Request revision",
+      onConfirm: note => runAction(
+        async () => {
+          const result = await reviewPhaseSubmission(projectId, phase.id, submission.id, action, note);
+          if (result.status === "PAYMENT_FAILED") throw new Error(result.message);
+        },
+        action === "APPROVE"
+          ? "Phase approved. Its demo release was recorded once; no real payment was transferred."
+          : action === "REJECT"
+            ? "Submission rejected and the freelancer was notified."
+            : "Revision requested and the freelancer was notified."
+      )
+    });
+  }
+
+  async function handleAssignFreelancer(projectId, freelancerId) {
+    if (!freelancerId) {
+      setError("Select a freelancer before assigning.");
       return;
     }
-    await runAction(
-      async () => {
-        const result = await reviewPhaseSubmission(projectId, phase.id, submission.id, action, note.trim());
-        if (result.status === "PAYMENT_FAILED") throw new Error(result.message);
-      },
-      action === "APPROVE"
-        ? "Phase approved. Its demo release was recorded once; no real payment was transferred."
-        : action === "REJECT"
-          ? "Submission rejected and the freelancer was notified."
-          : "Revision requested and the freelancer was notified."
-    );
+    await runAction(async () => {
+      await assignFreelancer(projectId, freelancerId);
+      setAssignFreelancerByProject(current => ({ ...current, [projectId]: "" }));
+      setAssignProjectByFreelancer(current => ({ ...current, [freelancerId]: "" }));
+    }, "Freelancer assigned to the project.");
   }
 
   async function handleAcceptProject(projectId) {
@@ -538,10 +599,14 @@ export default function Dashboard({ user, onLogout, onUserUpdated }) {
     try {
       const result = await acceptProject(projectId);
       setWorkspaceCodes(current => ({ ...current, [projectId]: result.workspaceCode }));
-      setMessage("Project accepted. Your project-specific workspace code is ready to copy.");
+      const msg = "Project accepted. Your project-specific workspace code is ready to copy.";
+      setMessage(msg);
+      notify(msg);
       await loadDashboard();
     } catch (err) {
-      setError(err.message || "Unable to accept this project.");
+      const msg = err.message || "Unable to accept this project.";
+      setError(msg);
+      notify(msg, "error");
     } finally {
       setBusy(false);
     }
@@ -801,13 +866,47 @@ export default function Dashboard({ user, onLogout, onUserUpdated }) {
           </section>
         )}
 
-        {activeView === "people" && isClient && (
+        {activeView === "people" && isClient && (() => {
+          const openProjects = projects.filter(item => item.status === "OPEN" && !item.freelancerId);
+          return (
           <section className="dashboardSection">
             <div className="dashboardSectionHead"><div><small>FREELANCER DIRECTORY</small><h2>Find the right collaborator</h2></div></div>
-            <form className="searchBar" onSubmit={searchSubmit}><Search size={17} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search names and profiles" aria-label="Search freelancers" /><button className="secondaryAction">Search</button></form>
-            {loading ? <p className="muted">Loading freelancers…</p> : freelancers.length ? <div className="dashboardProjectGrid">{freelancers.map(person => <ProjectCard className="personCard" key={person.id}><span className="projectStatus statusOPEN">FREELANCER</span><h3>{person.name}</h3>{person.email && <p className="freelancerEmail">Registered email: <a href={`mailto:${person.email}`}>{person.email}</a></p>}<p>{person.bio || "Profile not completed yet."}</p><div className="projectCardMeta"><span><Briefcase size={15} /> {person.assignedProjectCount} assigned or completed</span></div>{person.website && <a className="personLink" href={person.website} target="_blank" rel="noreferrer">View portfolio ↗</a>}</ProjectCard>)}</div> : <div className="dashboardEmpty"><Users size={30} /><h3>No freelancers found</h3><p>Try a different search.</p></div>}
+            <form className="searchBar" onSubmit={searchSubmit}><Search size={17} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search names, skills, titles and profiles" aria-label="Search freelancers" /><button className="secondaryAction">Search</button></form>
+            {loading ? <p className="muted">Loading freelancers…</p> : freelancers.length ? <div className="dashboardProjectGrid">{freelancers.map(person => {
+              const selectedProjectId = assignProjectByFreelancer[person.id] || (openProjects[0]?.id || "");
+              return <ProjectCard className="personCard" key={person.id}>
+                <span className="projectStatus statusOPEN">FREELANCER</span>
+                <h3>{person.name}</h3>
+                {person.professionalTitle && <p className="formHint">{person.professionalTitle}{person.experienceLevel ? ` · ${person.experienceLevel}` : ""}{person.location ? ` · ${person.location}` : ""}</p>}
+                {person.email && <p className="freelancerEmail">Registered email: <a href={`mailto:${person.email}`}>{person.email}</a></p>}
+                <p>{person.bio || "Profile not completed yet."}</p>
+                {person.skills?.length > 0 && <div className="availableMilestones">{person.skills.slice(0, 6).map(skill => <span key={skill}>{skill}</span>)}</div>}
+                <div className="projectCardMeta"><span><Briefcase size={15} /> {person.assignedProjectCount} assigned or completed</span></div>
+                {person.portfolioUrl && <a className="personLink" href={person.portfolioUrl} target="_blank" rel="noreferrer">View portfolio ↗</a>}
+                {openProjects.length > 0 && (
+                  <div className="assignControls">
+                    <select
+                      aria-label={`Select project for ${person.name}`}
+                      value={selectedProjectId}
+                      onChange={event => setAssignProjectByFreelancer(current => ({ ...current, [person.id]: event.target.value }))}
+                    >
+                      {openProjects.map(proj => <option key={proj.id} value={proj.id}>{proj.title}</option>)}
+                    </select>
+                    <button
+                      type="button"
+                      className="secondaryAction"
+                      disabled={busy || !selectedProjectId}
+                      onClick={() => handleAssignFreelancer(selectedProjectId, person.id)}
+                    >
+                      Assign to project
+                    </button>
+                  </div>
+                )}
+              </ProjectCard>;
+            })}</div> : <div className="dashboardEmpty"><Users size={30} /><h3>No freelancers found</h3><p>Try a different search.</p></div>}
           </section>
-        )}
+          );
+        })()}
 
         {activeView === "admin-tools" && user.isAdmin && (
           <section className="dashboardSection adminToolsSection">
@@ -947,13 +1046,37 @@ export default function Dashboard({ user, onLogout, onUserUpdated }) {
             </form>
             {earnings?.beneficiaries?.map(beneficiary => <div className="beneficiaryRow" key={beneficiary.id}><span>{beneficiary.bankName} · •••• {beneficiary.accountLastFour} · {beneficiary.ifsc}</span><b>{beneficiary.verificationStatus.replaceAll("_", " ")}</b></div>)}
             <div className="earningsSubhead"><div><h3>Transaction history</h3></div></div>
-            {loading ? <p className="muted">Loading payment ledger…</p> : earnings?.payments?.length ? <div className="transactionTable"><div className="transactionHeader"><span>Project / milestone</span><span>Gross / fee</span><span>Net</span><span>Status</span><span>Action</span></div>{earnings.payments.map(payment => <div className="transactionRow" key={payment.id}><span><b>{payment.project.title}</b><small>{payment.milestone.title} · {dateLabel(payment.createdAt)}</small></span><span>{money(payment.grossAmount)}<small>Fee {money(payment.platformFee)}</small></span><span>{money(payment.netAmount)}</span><span>{payment.status.replaceAll("_", " ")}</span><span>{payment.status === "AVAILABLE" && earnings.beneficiaries.length > 0 ? <button className="smallAction" onClick={() => handleDemoPayout(payment.id, earnings.beneficiaries[0].id)}>Transfer to Bank Account</button> : payment.payout ? <small>{payment.payout.status.replaceAll("_", " ")} · no transfer</small> : <small>—</small>}</span></div>)}</div> : <div className="dashboardEmpty"><Wallet size={28} /><h3>No approved milestone earnings yet</h3><p>Approved milestones will add their net amounts here as demo ledger records.</p></div>}
+            {loading ? <p className="muted">Loading payment ledger…</p> : earnings?.payments?.length ? <div className="transactionTable"><div className="transactionHeader"><span>Project / milestone</span><span>Gross / fee</span><span>Net</span><span>Status</span><span>Action</span></div>{earnings.payments.map(payment => <div className="transactionRow" key={payment.id}><span><b>{payment.project.title}</b><small>{payment.milestone?.title || "Phase"} · {dateLabel(payment.createdAt)}</small></span><span>{money(payment.grossAmount)}<small>2% fee {money(payment.platformFee)}</small></span><span>{money(payment.netAmount)}</span><span>{payment.status.replaceAll("_", " ")}</span><span>{payment.kind === "PHASE" ? <small>DEMO RELEASED · phase</small> : payment.status === "AVAILABLE" && earnings.beneficiaries.length > 0 ? <button className="smallAction" onClick={() => handleDemoPayout(payment.id, earnings.beneficiaries[0].id)}>Transfer to Bank Account</button> : payment.payout ? <small>{payment.payout.status.replaceAll("_", " ")} · no transfer</small> : <small>—</small>}</span></div>)}</div> : <div className="dashboardEmpty"><Wallet size={28} /><h3>No approved milestone earnings yet</h3><p>Approved milestones will add their net amounts here as demo ledger records.</p></div>}
             {earnings?.payouts?.length > 0 && <div className="deploymentHistory"><h3>Payout requests</h3>{earnings.payouts.map(payout => <article key={payout.id}><div><strong>{money(payout.amount)} · {payout.status.replaceAll("_", " ")}</strong><small>{payout.message}</small></div><span>{payout.beneficiary.bankName} · •••• {payout.beneficiary.accountLastFour}</span></article>)}</div>}
           </section>
         )}
 
         <p className="dashboardDisclaimer">Demo ledger only · No real funds are held or transferred. Payment gateway integration is not configured.</p>
       </main>
+      <Modal open={Boolean(reviewDialog)} onClose={() => !busy && setReviewDialog(null)} title={reviewDialog?.title || "Review submission"}>
+        <form className="dashboardForm" onSubmit={submitReviewDialog}>
+          <p className="formHint">{reviewDialog?.description}</p>
+          {reviewDialog?.requiresNote && (
+            <>
+              <label htmlFor="review-dialog-note">Feedback note (at least 3 characters)</label>
+              <textarea
+                id="review-dialog-note"
+                value={reviewNote}
+                onChange={event => { setReviewNote(event.target.value); setReviewDialogError(""); }}
+                minLength={3}
+                maxLength={2000}
+                placeholder="Describe what needs to be changed or why this is rejected"
+                required
+              />
+            </>
+          )}
+          {reviewDialogError && <div className="dashboardAlert errorAlert" role="alert">{reviewDialogError}</div>}
+          <div className="projectTools">
+            <button type="submit" className="primary" disabled={busy}>{reviewDialog?.confirmLabel || "Confirm"}</button>
+            <button type="button" className="secondaryAction" disabled={busy} onClick={() => setReviewDialog(null)}>Cancel</button>
+          </div>
+        </form>
+      </Modal>
       <Modal open={adminCleanupOpen} onClose={closeAdminCleanupDialog} title="Confirm test data cleanup">
         <form className="dashboardForm adminCleanupConfirm" onSubmit={handleAdminCleanup}>
           <div className="adminCleanupWarning" role="alert">
@@ -1033,6 +1156,38 @@ export default function Dashboard({ user, onLogout, onUserUpdated }) {
           </div>
         )}
         {isClient && project.freelancer && <div className="assignedFreelancer"><User size={15} /><span><b>{project.freelancer.name}</b>{project.freelancer.email}</span></div>}
+        {isClient && project.status === "OPEN" && !project.freelancerId && freelancers.length > 0 && (
+          <div className="assignControls">
+            <select
+              aria-label={`Assign freelancer to ${project.title}`}
+              value={assignFreelancerByProject[project.id] || ""}
+              onChange={event => setAssignFreelancerByProject(current => ({ ...current, [project.id]: event.target.value }))}
+            >
+              <option value="">Select a registered freelancer…</option>
+              {freelancers.map(person => (
+                <option key={person.id} value={person.id}>
+                  {person.name}{person.email ? ` (${person.email})` : ""}{person.professionalTitle ? ` · ${person.professionalTitle}` : ""}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="secondaryAction"
+              disabled={busy || !assignFreelancerByProject[project.id]}
+              onClick={() => handleAssignFreelancer(project.id, assignFreelancerByProject[project.id])}
+            >
+              Assign freelancer
+            </button>
+          </div>
+        )}
+        {!isClient && workspaceCodes[project.id] && (
+          <div className="pairingCode">
+            <code>{workspaceCodes[project.id]}</code>
+            <button type="button" className="secondaryAction" onClick={() => copyWorkspaceCode(workspaceCodes[project.id])}>
+              <Copy size={14} /> Copy Workspace Code
+            </button>
+          </div>
+        )}
         {!isClient && <div className="projectTools"><button className="secondaryAction" onClick={() => setActiveView("vscode")}><Code2 size={14} /> Universal Workspace Access</button><button className="secondaryAction" onClick={() => { setActiveView("deploy"); showDeploymentHistory(project.id); }}><CloudUpload size={14} /> Deploy setup</button></div>}
 
         {isClient && project.status === "IN_PROGRESS" && project.fundingStatus === "UNFUNDED" && (
@@ -1041,8 +1196,8 @@ export default function Dashboard({ user, onLogout, onUserUpdated }) {
             <button className="secondaryAction" disabled={busy || (!milestones.length && !phases.length)} onClick={() => runAction(() => recordDemoFunding(project.id), "Demo funding recorded. No payment was made.")}>Record demo funding · {money(project.budget)}</button>
           </div>
         )}
-        {isClient && project.status === "OPEN" && <button className="secondaryAction" onClick={() => setMilestoneProject(milestoneProject === project.id ? "" : project.id)}><Plus size={15} /> Add milestone</button>}
-        {isClient && project.status === "IN_PROGRESS" && project.fundingStatus === "UNFUNDED" && milestones.every(item => item.status === "PENDING") && <button className="secondaryAction" disabled={busy} onClick={() => handleReassignProject(project.id)}>Reopen for freelancer reassignment</button>}
+        {isClient && project.status === "OPEN" && phases.length === 0 && <button className="secondaryAction" onClick={() => setMilestoneProject(milestoneProject === project.id ? "" : project.id)}><Plus size={15} /> Add milestone</button>}
+        {isClient && project.status === "IN_PROGRESS" && project.fundingStatus === "UNFUNDED" && milestones.every(item => item.status === "PENDING") && phases.every(item => ["LOCKED", "READY_TO_START"].includes(item.status) && !item.submissions?.length && !item.payment) && <button className="secondaryAction" disabled={busy} onClick={() => handleReassignProject(project.id)}>Reopen for freelancer reassignment</button>}
         {isClient && project.status === "IN_PROGRESS" && <button className="textButton" disabled={busy} onClick={() => handleCancelProject(project.id)}>Cancel project and revoke workspace access</button>}
         {milestoneProject === project.id && (
           <form className="dashboardForm milestoneForm" onSubmit={handleAddMilestone}>
@@ -1094,21 +1249,23 @@ export default function Dashboard({ user, onLogout, onUserUpdated }) {
                 </div>}
               </div>)}</div>}
               {canSubmit && <div className="phaseSubmit">
-                {phaseSubmissionId !== phase.id ? <button className="primary" disabled={busy} onClick={() => { setPhaseSubmissionId(phase.id); setPhaseSubmissionForm(emptyPhaseSubmission()); }}>Submit Phase Work</button> : <form className="dashboardForm" onSubmit={event => handlePhaseSubmission(event, project.id, phase.id)}>
+                {phaseSubmissionId !== phase.id ? <button className="primary" disabled={busy} onClick={() => { setPhaseSubmissionId(phase.id); setPhaseSubmissionForm(emptyPhaseSubmission()); setPhaseSubmissionFiles([]); }}>Submit Phase Work</button> : <form className="dashboardForm" onSubmit={event => handlePhaseSubmission(event, project.id, phase.id)}>
                   <h4>Submit Phase {phase.phaseNumber} work</h4>
                   <label>Completion title</label><input value={phaseSubmissionForm.title} onChange={event => setPhaseSubmissionForm({ ...phaseSubmissionForm, title: event.target.value })} minLength={3} maxLength={160} required />
                   <label>Detailed work description</label><textarea value={phaseSubmissionForm.description} onChange={event => setPhaseSubmissionForm({ ...phaseSubmissionForm, description: event.target.value })} minLength={10} maxLength={5000} required />
-                  <div className="formTwoCol"><div><label>GitHub repository URL</label><input type="url" value={phaseSubmissionForm.githubUrl} onChange={event => setPhaseSubmissionForm({ ...phaseSubmissionForm, githubUrl: event.target.value })} placeholder="https://github.com/account/repository" /></div><div><label>Live project URL</label><input type="url" value={phaseSubmissionForm.liveUrl} onChange={event => setPhaseSubmissionForm({ ...phaseSubmissionForm, liveUrl: event.target.value })} /></div></div>
-                  <label>Demo URL</label><input type="url" value={phaseSubmissionForm.demoUrl} onChange={event => setPhaseSubmissionForm({ ...phaseSubmissionForm, demoUrl: event.target.value })} />
+                  <div className="formTwoCol"><div><label>GitHub repository URL</label><input type="url" value={phaseSubmissionForm.githubUrl} onChange={event => setPhaseSubmissionForm({ ...phaseSubmissionForm, githubUrl: event.target.value })} placeholder="https://github.com/account/repository" /></div><div><label>Live project URL</label><input type="url" value={phaseSubmissionForm.liveUrl} onChange={event => setPhaseSubmissionForm({ ...phaseSubmissionForm, liveUrl: event.target.value })} placeholder="https://your-site.example" /></div></div>
+                  <label>Demo URL</label><input type="url" value={phaseSubmissionForm.demoUrl} onChange={event => setPhaseSubmissionForm({ ...phaseSubmissionForm, demoUrl: event.target.value })} placeholder="https://demo.example" />
                   <label>Screenshots, supporting documents or ZIP (max 5 files, 5 MB each)</label><input type="file" accept=".png,.jpg,.jpeg,.webp,.pdf,.zip" multiple onChange={event => setPhaseSubmissionFiles([...event.target.files])} />
+                  {phaseSubmissionFiles.length > 0 && <span className="formHint">Selected: {phaseSubmissionFiles.map(file => file.name).join(", ")}</span>}
                   <label>Additional notes</label><textarea value={phaseSubmissionForm.notes} onChange={event => setPhaseSubmissionForm({ ...phaseSubmissionForm, notes: event.target.value })} maxLength={5000} />
-                  <div className="projectTools"><button className="primary" disabled={busy}>Submit Phase Work</button><button type="button" className="secondaryAction" onClick={() => setPhaseSubmissionId("")}>Cancel</button></div>
+                  <div className="projectTools"><button className="primary" disabled={busy}>Submit Phase Work</button><button type="button" className="secondaryAction" onClick={() => { setPhaseSubmissionId(""); setPhaseSubmissionFiles([]); }}>Cancel</button></div>
                 </form>}
               </div>}
             </PhaseCard>;
           })}</div>
         </section>}
 
+        {(phases.length === 0 || milestones.length > 0) && <>
         <div className="milestoneHeading">Milestones and review</div>
         {milestones.length ? <div className="dashboardMilestones">{milestones.map(milestone => {
           const submissions = milestone.submissions || [];
@@ -1120,7 +1277,7 @@ export default function Dashboard({ user, onLogout, onUserUpdated }) {
             </div>
             <div className="milestoneActions"><span className={`projectStatus status${milestone.status}`}>{statusLabel(milestone.status)}</span><span className={`paymentStatus payment${milestone.paymentStatus}`}>{statusLabel(milestone.paymentStatus)}</span>
               {!isClient && ["PENDING", "REVISION_REQUESTED"].includes(milestone.status) && <button className="smallAction" disabled={busy} onClick={() => { setSubmissionMilestone(submissionMilestone === milestone.id ? "" : milestone.id); setSubmissionForm(emptySubmission()); setSubmissionFiles([]); }}><Upload size={14} /> Submit Completed Project</button>}
-              {isClient && milestone.status === "SUBMITTED" && !latestSubmission && <div className="reviewActions"><button className="smallAction" disabled={busy || project.fundingStatus === "UNFUNDED"} onClick={() => runAction(() => approveMilestone(project.id, milestone.id), `Approved. Demo release recorded at a 5% platform fee (${money(milestone.amount * 0.05)}).`)}><CheckCircle2 size={14} /> Approve & release</button><button className="textButton" disabled={busy} onClick={() => { const note = window.prompt("What needs to be revised?"); if (note?.trim()) runAction(() => requestMilestoneRevision(project.id, milestone.id, note.trim()), "Revision requested and sent to the freelancer."); }}>Request revision</button></div>}
+              {isClient && milestone.status === "SUBMITTED" && !latestSubmission && <div className="reviewActions"><button className="smallAction" disabled={busy || project.fundingStatus === "UNFUNDED"} onClick={() => runAction(() => approveMilestone(project.id, milestone.id), `Approved. Demo release recorded at a 2% platform fee (${money(milestone.amount * 0.02)}).`)}><CheckCircle2 size={14} /> Approve & release</button><button className="textButton" disabled={busy} onClick={() => openReviewDialog({ title: `Request revision for ${milestone.title}`, description: "Describe what needs to be revised.", requiresNote: true, confirmLabel: "Request revision", onConfirm: note => runAction(() => requestMilestoneRevision(project.id, milestone.id, note), "Revision requested and sent to the freelancer.") })}>Request revision</button></div>}
             </div>
             {submissionMilestone === milestone.id && !isClient && <form className="dashboardForm submissionForm" onSubmit={event => handleSubmission(event, project.id, milestone.id)}>
               <h3>Submit completed project</h3>
@@ -1153,10 +1310,11 @@ export default function Dashboard({ user, onLogout, onUserUpdated }) {
             </section>)}
           </div>;
         })}</div> : <p className="emptyMilestones">No milestones yet. Add deliverables with clear amounts and due dates.</p>}
+        </>}
 
         {(transactions.length > 0 || project.events?.length > 0 || project.paymentLedger?.length > 0) && <details className="projectHistory"><summary>Payment ledger & project history</summary>
-          {transactions.length > 0 && <div className="historyGroup"><strong>Demo payment transactions</strong>{transactions.map(transaction => <div className="historyRow" key={transaction.id}><span>{transaction.type === "FUNDING" ? "Demo funding" : `Release · ${transaction.milestoneId ? milestones.find(item => item.id === transaction.milestoneId)?.title || "Milestone" : "Milestone"}`}</span><span>{money(transaction.amount)}{transaction.fee ? ` · 5% fee ${money(transaction.fee)}` : ""}</span><small>{transaction.status.replaceAll("_", " ")} · {dateLabel(transaction.createdAt)}</small></div>)}</div>}
-          {project.paymentLedger?.length > 0 && <div className="historyGroup"><strong>Phase payment ledger (demo)</strong>{project.paymentLedger.map(entry => <div className="historyRow" key={entry.id}><span>{entry.type} · Phase {entry.phase?.phaseNumber || "—"} {entry.phase?.title || ""}</span><span>{money(entry.amount)}{entry.fee ? ` · 5% fee ${money(entry.fee)}` : ""}</span><small>{entry.mode} · {entry.status.replaceAll("_", " ")} · {dateLabel(entry.createdAt)}</small></div>)}</div>}
+          {transactions.length > 0 && <div className="historyGroup"><strong>Demo payment transactions</strong>{transactions.map(transaction => <div className="historyRow" key={transaction.id}><span>{transaction.type === "FUNDING" ? "Demo funding" : `Release · ${transaction.milestoneId ? milestones.find(item => item.id === transaction.milestoneId)?.title || "Milestone" : "Milestone"}`}</span><span>{money(transaction.amount)}{transaction.fee ? ` · 2% fee ${money(transaction.fee)}` : ""}</span><small>{transaction.status.replaceAll("_", " ")} · {dateLabel(transaction.createdAt)}</small></div>)}</div>}
+          {project.paymentLedger?.length > 0 && <div className="historyGroup"><strong>Phase payment ledger (demo)</strong>{project.paymentLedger.map(entry => <div className="historyRow" key={entry.id}><span>{entry.type} · Phase {entry.phase?.phaseNumber || "—"} {entry.phase?.title || ""}</span><span>{money(entry.amount)}{entry.fee ? ` · 2% fee ${money(entry.fee)}` : ""}</span><small>{entry.mode} · {entry.status.replaceAll("_", " ")} · {dateLabel(entry.createdAt)}</small></div>)}</div>}
           {project.events?.length > 0 && <div className="historyGroup"><strong>Activity</strong>{project.events.map(event => <div className="historyRow" key={event.id}><span>{event.message}</span><small>{event.actor?.name} · {dateLabel(event.createdAt)}</small></div>)}</div>}
         </details>}
       </ProjectCard>

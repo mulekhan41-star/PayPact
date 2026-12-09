@@ -55,12 +55,30 @@ async function issueSession(user) {
   };
 }
 
+async function findUserByNormalizedEmail(email, select) {
+  const normalized = String(email || "").trim().toLowerCase();
+  if (!normalized) return null;
+  const exact = await prisma.user.findUnique({
+    where: { email: normalized },
+    ...(select ? { select } : {})
+  });
+  if (exact) return exact;
+  const matches = await prisma.$queryRaw`SELECT id FROM "User" WHERE lower(email) = ${normalized} LIMIT 1`;
+  if (!matches?.[0]?.id) return null;
+  return prisma.user.findUnique({
+    where: { id: matches[0].id },
+    ...(select ? { select } : {})
+  });
+}
+
 async function verifyGoogleIdentityToken(credential) {
+  const audience = String(process.env.GOOGLE_CLIENT_ID || "").trim();
+  if (!audience) return null;
   let ticket;
   try {
     ticket = await googleClient.verifyIdToken({
       idToken: credential,
-      audience: process.env.GOOGLE_CLIENT_ID
+      audience
     });
   } catch {
     return null;
@@ -70,13 +88,17 @@ async function verifyGoogleIdentityToken(credential) {
     typeof claims?.email !== "string" ||
     claims.email_verified !== true ||
     typeof claims.sub !== "string" ||
-    !claims.sub ||
-    typeof claims.name !== "string" ||
-    !claims.name.trim()
+    !claims.sub
   ) {
     return null;
   }
-  return claims;
+  const fallbackName = typeof claims.given_name === "string" && claims.given_name.trim()
+    ? claims.given_name.trim()
+    : claims.email.split("@")[0];
+  const resolvedName = typeof claims.name === "string" && claims.name.trim()
+    ? claims.name.trim()
+    : fallbackName;
+  return { ...claims, name: resolvedName };
 }
 
 function normalizePhone(phone) {
@@ -88,7 +110,31 @@ function normalizePhone(phone) {
   return /^[6-9]\d{9}$/.test(national) ? `+91${national}` : null;
 }
 
-const registrationFailureMessage = "Registration could not be completed. Verify the details and try again.";
+function formatRegistrationValidationMessage(zodError) {
+  const issue = zodError?.issues?.[0];
+  const field = issue?.path?.[0];
+  if (["website", "portfolioUrl", "githubUrl", "linkedinUrl"].includes(field)) {
+    return "Optional website, portfolio, GitHub, and LinkedIn links must use https://.";
+  }
+  if (field === "password") {
+    return "Password must be 8 to 72 characters and include at least one letter and one number.";
+  }
+  if (field === "skills") {
+    return "Select at least one unique skill.";
+  }
+  if (field === "phoneNumber" || field === "whatsappNumber") {
+    return "Enter phone numbers in valid international format or leave them blank.";
+  }
+  if (field === "consent") {
+    return "Consent is required to create an account.";
+  }
+  if (field === "email") {
+    return "Enter a valid email address.";
+  }
+  return "Complete all required registration fields with valid values.";
+}
+
+const registrationFailureMessage = "An account with this email already exists. Please sign in instead.";
 const emailOtpIpLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
@@ -149,6 +195,10 @@ function emailOtpDeliveryFailure(res, error, operation) {
     SMTP_NOT_CONFIGURED: "Email delivery is not configured. Set SMTP_USER and SMTP_PASS in backend/.env, or use OTP_MODE=dev locally.",
     SMTP_INVALID_CONFIGURATION: "Email server configuration is invalid. Check SMTP_HOST, SMTP_PORT, and SMTP_SECURE.",
     EAUTH: "Email server authentication failed. Check the SMTP credentials in backend/.env.",
+    ETIMEDOUT: "Connection to the SMTP email server timed out. Check SMTP_HOST, SMTP_PORT, and network access.",
+    ECONNREFUSED: "Could not connect to the SMTP email server. Check SMTP_HOST and SMTP_PORT.",
+    ENOTFOUND: "The configured SMTP host could not be resolved. Check SMTP_HOST.",
+    ESOCKET: "Could not establish a secure connection to the SMTP server. Check SMTP_PORT and SMTP_SECURE.",
     SMTP_RECIPIENT_NOT_ACCEPTED: "The email provider did not accept this address. Check the email address and try again."
   }[providerCode] || "Email delivery failed. Check the backend SMTP settings and try again.";
   return res.status(503).json({
@@ -427,14 +477,11 @@ router.post("/email-verification/request", emailOtpIpLimiter, emailOtpAddressLim
   try {
     const result = registrationSchema.safeParse(req.body);
     if (!result.success) {
-      return res.status(400).json({ message: "Complete all required registration fields with valid values." });
+      return res.status(400).json({ message: formatRegistrationValidationMessage(result.error) });
     }
 
     const data = result.data;
-    let user = await prisma.user.findUnique({
-      where: { email: data.email },
-      select: { id: true, email: true, emailVerified: true }
-    });
+    let user = await findUserByNormalizedEmail(data.email, { id: true, email: true, emailVerified: true });
     if (user?.emailVerified) {
       return res.status(409).json({ message: registrationFailureMessage });
     }
@@ -482,10 +529,7 @@ router.post("/email-verification/resend", emailOtpIpLimiter, emailOtpAddressLimi
     const input = z.object({ email: z.email().trim().toLowerCase().max(254) }).safeParse(req.body);
     if (!input.success) return res.status(400).json({ message: "Enter a valid email address." });
 
-    const user = await prisma.user.findUnique({
-      where: { email: input.data.email },
-      select: { id: true, email: true, emailVerified: true }
-    });
+    const user = await findUserByNormalizedEmail(input.data.email, { id: true, email: true, emailVerified: true });
     if (!user || user.emailVerified) {
       return res.json({
         message: "If an eligible pending registration exists, a verification code has been requested.",
@@ -520,14 +564,16 @@ router.post("/email-verification/verify", emailOtpVerifyIpLimiter, emailOtpVerif
       return res.status(400).json({ message: "Enter a valid email address and six-digit code." });
     }
 
-    const user = await prisma.user.findUnique({
-      where: { email: input.data.email },
-      select: { id: true, email: true, emailVerified: true, name: true, role: true }
+    const user = await findUserByNormalizedEmail(input.data.email, {
+      id: true, email: true, emailVerified: true, name: true, role: true
     });
     const record = user
       ? await prisma.emailVerification.findUnique({ where: { userId: user.id } })
       : null;
     const now = new Date();
+    if (record && record.attempts >= 5 && !record.consumedAt) {
+      return res.status(400).json({ message: "Too many incorrect verification attempts. Request a new code." });
+    }
     if (!user || user.emailVerified || !record || record.expiresAt <= now ||
       record.attempts >= 5 || record.verifiedAt || record.consumedAt) {
       return res.status(400).json({ message: "The code is invalid or expired. Request a new one." });
@@ -602,14 +648,11 @@ router.post("/login", async (req, res, next) => {
       });
     }
 
-    const user = await prisma.user.findUnique({
-      where: {
-        email: result.data.email
-      }
-    });
+    const user = await findUserByNormalizedEmail(result.data.email);
 
     if (
       !user ||
+      !user.passwordHash ||
       !(await bcrypt.compare(result.data.password, user.passwordHash))
     ) {
       return res.status(401).json({
@@ -617,7 +660,11 @@ router.post("/login", async (req, res, next) => {
       });
     }
     if (!user.emailVerified) {
-      return res.status(403).json({ message: "Verify your email address before signing in." });
+      return res.status(403).json({
+        message: "Verify your email address before signing in.",
+        needsVerification: true,
+        email: user.email
+      });
     }
 
     const session = await issueSession(user);
@@ -654,10 +701,14 @@ router.post("/google", async (req, res, next) => {
     }
 
     if (!user) {
-      user = await prisma.user.findUnique({ where: { email: googleEmail } });
+      user = await findUserByNormalizedEmail(googleEmail);
       if (user) {
         if (!user.emailVerified) {
-          return res.status(403).json({ message: "Verify your email address before signing in." });
+          return res.status(403).json({
+            message: "An unverified registration exists for this email. Complete email verification before signing in.",
+            needsVerification: true,
+            email: user.email
+          });
         }
         if (user.googleId && user.googleId !== claims.sub) {
           return res.status(409).json({ message: "A different Google account is already linked to this PayPact account." });
@@ -710,7 +761,7 @@ router.post("/google/register", async (req, res, next) => {
       email: claims.email
     });
     if (!parsedRegistration.success) {
-      return res.status(400).json({ message: "Complete all required registration fields with valid values." });
+      return res.status(400).json({ message: formatRegistrationValidationMessage(parsedRegistration.error) });
     }
 
     const data = parsedRegistration.data;
@@ -721,7 +772,7 @@ router.post("/google/register", async (req, res, next) => {
     }
 
     if (!user) {
-      user = await prisma.user.findUnique({ where: { email: googleEmail } });
+      user = await findUserByNormalizedEmail(googleEmail);
       if (user) {
         if (!user.emailVerified) {
           return res.status(403).json({ message: "Verify your email address before linking this Google account." });
@@ -761,7 +812,7 @@ router.post("/forgot-password/request", requestIpLimiter, requestIdentifierLimit
         }).safeParse(req.body);
         if (!input.success) return res.status(400).json({ message: "Enter a valid email address." });
 
-        const user = await prisma.user.findUnique({ where: { email: input.data.email } });
+        const user = await findUserByNormalizedEmail(input.data.email);
         if (!user || !user.emailVerified) return res.json({ message: passwordResetMessage });
 
         const latest = await prisma.passwordResetOtp.findFirst({
@@ -818,7 +869,7 @@ router.post("/forgot-password/verify", verifyIpLimiter, verifyIdentifierLimiter,
           otp: z.string().regex(/^\d{6}$/)
         }).safeParse(req.body);
         if (!input.success) return res.status(400).json({ message: "Enter a valid email address and six-digit code." });
-        const user = await prisma.user.findUnique({ where: { email: input.data.email } });
+        const user = await findUserByNormalizedEmail(input.data.email);
         const record = user ? await prisma.passwordResetOtp.findFirst({
           where: { userId: user.id, channel: "email", usedAt: null },
           orderBy: { createdAt: "desc" }
@@ -966,15 +1017,21 @@ router.patch("/profile", requireAuth, async (req, res, next) => {
       });
 
       if (result.data.allowClientEmailVisibility !== undefined) {
-        const updatedProfile = await tx.freelancerProfile.updateMany({
+        await tx.freelancerProfile.upsert({
           where: { userId: req.user.userId },
-          data: { allowClientEmailVisibility: result.data.allowClientEmailVisibility }
+          create: {
+            userId: req.user.userId,
+            professionalTitle: "Freelancer",
+            skills: "[]",
+            experienceLevel: "Intermediate",
+            address: "",
+            city: "",
+            state: "",
+            country: "",
+            allowClientEmailVisibility: result.data.allowClientEmailVisibility
+          },
+          update: { allowClientEmailVisibility: result.data.allowClientEmailVisibility }
         });
-        if (!updatedProfile.count) {
-          const error = new Error("Freelancer profile not found.");
-          error.status = 404;
-          throw error;
-        }
       }
 
       const freelancerProfile = updatedUser.role === "FREELANCER"

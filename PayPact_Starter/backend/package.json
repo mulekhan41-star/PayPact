@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "predev": "prisma generate",
+    "predev": "node scripts/prepare-db.js",
     "dev": "nodemon --exitcrash src/server.js",
-    "prestart": "if [ \"$NODE_ENV\" = \"production\" ]; then prisma generate --schema=prisma/postgres/schema.prisma && prisma migrate deploy --schema=prisma/postgres/schema.prisma; else prisma generate; fi",
+    "prestart": "node scripts/prepare-db.js",
     "start": "node src/server.js",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",

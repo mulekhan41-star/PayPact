@@ -1,5 +1,6 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { ArrowLeft, ArrowRight, Check, LoaderCircle, ShieldCheck, Sparkles } from "lucide-react";
+import { resendRegistrationEmailOtp, verifyRegistrationEmailOtp } from "./api";
 import { Badge, Button, FormField, Modal, PasswordInput, Skeleton } from "./components/ui";
 import GoogleSignInButton from "./components/GoogleSignInButton";
 import RegistrationWizard from "./RegistrationWizard";
@@ -15,6 +16,8 @@ export default function AuthPage({
   error,
   loading,
   onSubmit,
+  onSessionVerified,
+  needsVerificationEmail,
   onGoogleAuth,
   onGoogleRegister,
   onForgotPassword,
@@ -26,6 +29,55 @@ export default function AuthPage({
   const [roleModalOpen, setRoleModalOpen] = useState(false);
   const [googleAccount, setGoogleAccount] = useState(null);
   const [googleCredential, setGoogleCredential] = useState("");
+  const [verifyModalOpen, setVerifyModalOpen] = useState(false);
+  const [verifyOtp, setVerifyOtp] = useState("");
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyError, setVerifyError] = useState("");
+  const [verifyStatus, setVerifyStatus] = useState("");
+  const [resendWait, setResendWait] = useState(0);
+
+  useEffect(() => {
+    if (resendWait <= 0) return undefined;
+    const timer = window.setInterval(() => setResendWait(s => Math.max(0, s - 1)), 1000);
+    return () => window.clearInterval(timer);
+  }, [resendWait > 0]);
+
+  async function openPendingVerification() {
+    setVerifyModalOpen(true);
+    setVerifyError("");
+    setVerifyStatus("");
+    setVerifyOtp("");
+    if (resendWait > 0 || !needsVerificationEmail) return;
+    setVerifyBusy(true);
+    try {
+      const res = await resendRegistrationEmailOtp(needsVerificationEmail);
+      setResendWait(res.resendAfterSeconds || 60);
+      setVerifyStatus(res.message || "A verification code has been sent to your email address.");
+    } catch (err) {
+      setVerifyError(err.message || "Unable to send verification code.");
+    } finally {
+      setVerifyBusy(false);
+    }
+  }
+
+  async function submitPendingVerification(event) {
+    event.preventDefault();
+    if (!/^\d{6}$/.test(verifyOtp.trim())) {
+      setVerifyError("Enter the 6-digit verification code from your email.");
+      return;
+    }
+    setVerifyBusy(true);
+    setVerifyError("");
+    try {
+      const session = await verifyRegistrationEmailOtp(needsVerificationEmail, verifyOtp.trim());
+      setVerifyModalOpen(false);
+      onSessionVerified?.(session);
+    } catch (err) {
+      setVerifyError(err.message || "The code is invalid or expired.");
+    } finally {
+      setVerifyBusy(false);
+    }
+  }
 
   if (isRegister) {
     return (
@@ -105,6 +157,11 @@ export default function AuthPage({
           )}
 
           {error && <div className="pp-auth-error" role="alert">{error}</div>}
+          {needsVerificationEmail && (
+            <button type="button" className="pp-auth-forgot" onClick={openPendingVerification}>
+              Verify {needsVerificationEmail} now
+            </button>
+          )}
 
           <Button className="pp-auth-submit" type="submit" disabled={loading}>
             {loading ? <><LoaderCircle size={17} className="pp-spinner" /> Please wait…</> : <>Sign in <ArrowRight size={17} /></>}
@@ -164,6 +221,47 @@ export default function AuthPage({
             <ArrowRight size={17} />
           </button>
         </div>
+      </Modal>
+      <Modal open={verifyModalOpen} onClose={() => !verifyBusy && setVerifyModalOpen(false)} title="Verify your email address">
+        <form className="pp-google-role-modal" onSubmit={submitPendingVerification}>
+          <p>Enter the six-digit verification code sent to <strong>{needsVerificationEmail}</strong>.</p>
+          <FormField
+            id="pending-verify-otp"
+            label="Six-digit verification code"
+            inputMode="numeric"
+            pattern="[0-9]{6}"
+            maxLength={6}
+            value={verifyOtp}
+            onChange={event => setVerifyOtp(event.target.value.replace(/\D/g, "").slice(0, 6))}
+            placeholder="000000"
+            required
+          />
+          {verifyStatus && <p>{verifyStatus}</p>}
+          {verifyError && <div className="pp-auth-error" role="alert">{verifyError}</div>}
+          <Button type="submit" disabled={verifyBusy || verifyOtp.length !== 6}>
+            {verifyBusy ? <><LoaderCircle size={16} className="pp-spinner" /> Verifying…</> : <>Verify &amp; Sign in <ArrowRight size={16} /></>}
+          </Button>
+          <button
+            type="button"
+            className="pp-auth-resend"
+            disabled={verifyBusy || resendWait > 0}
+            onClick={async () => {
+              setVerifyBusy(true);
+              setVerifyError("");
+              try {
+                const res = await resendRegistrationEmailOtp(needsVerificationEmail);
+                setResendWait(res.resendAfterSeconds || 60);
+                setVerifyStatus(res.message || "Verification code sent.");
+              } catch (err) {
+                setVerifyError(err.message || "Unable to resend verification code.");
+              } finally {
+                setVerifyBusy(false);
+              }
+            }}
+          >
+            {resendWait > 0 ? `Resend code in ${resendWait}s` : "Resend verification code"}
+          </button>
+        </form>
       </Modal>
     </main>
   );

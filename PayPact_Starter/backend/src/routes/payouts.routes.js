@@ -3,6 +3,7 @@ import { Router } from "express";
 import { z } from "zod";
 import prisma from "../lib/prisma.js";
 import { requireAuth } from "../middleware/auth.js";
+import { PLATFORM_FEE_RATE } from "../services/payment-provider.js";
 
 const router = Router();
 
@@ -16,13 +17,21 @@ router.use((req, res, next) => {
 
 router.get("/earnings", async (req, res, next) => {
   try {
-    const [payments, payouts, pendingApproval, beneficiaries] = await Promise.all([
+    const [payments, phasePayments, payouts, pendingMilestoneApproval, pendingPhaseApproval, beneficiaries] = await Promise.all([
       prisma.payment.findMany({
         where: { freelancerId: req.user.userId },
         include: {
           project: { select: { id: true, title: true } },
           milestone: { select: { title: true } },
           payout: true
+        },
+        orderBy: { createdAt: "desc" }
+      }),
+      prisma.phasePayment.findMany({
+        where: { freelancerId: req.user.userId, status: { in: ["RELEASED", "FAILED"] } },
+        include: {
+          project: { select: { id: true, title: true } },
+          phase: { select: { phaseNumber: true, title: true } }
         },
         orderBy: { createdAt: "desc" }
       }),
@@ -38,6 +47,13 @@ router.get("/earnings", async (req, res, next) => {
         },
         _sum: { amount: true }
       }),
+      prisma.projectPhase.aggregate({
+        where: {
+          status: "SUBMITTED",
+          project: { freelancerId: req.user.userId }
+        },
+        _sum: { amount: true }
+      }),
       prisma.bankBeneficiary.findMany({
         where: { userId: req.user.userId, isActive: true },
         select: { id: true, bankName: true, accountLastFour: true, ifsc: true, verificationStatus: true, createdAt: true },
@@ -45,7 +61,34 @@ router.get("/earnings", async (req, res, next) => {
       })
     ]);
 
-    const sum = (records, field) => records.reduce((total, record) => total + record[field], 0);
+    const normalizedPhasePayments = phasePayments.map(phasePayment => {
+      const platformFee = Number((phasePayment.amount * PLATFORM_FEE_RATE).toFixed(2));
+      const netAmount = Number((phasePayment.amount - platformFee).toFixed(2));
+      return {
+        id: phasePayment.id,
+        kind: "PHASE",
+        projectId: phasePayment.projectId,
+        phaseId: phasePayment.phaseId,
+        project: phasePayment.project,
+        milestone: { title: `Phase ${phasePayment.phase.phaseNumber}: ${phasePayment.phase.title}` },
+        grossAmount: phasePayment.amount,
+        platformFee,
+        netAmount,
+        status: phasePayment.status === "RELEASED" ? "DEMO_RELEASED" : phasePayment.status,
+        currency: "INR",
+        mode: phasePayment.mode,
+        createdAt: phasePayment.releasedAt || phasePayment.createdAt,
+        payout: null
+      };
+    });
+
+    const releasedPhasePayments = normalizedPhasePayments.filter(item => item.status === "DEMO_RELEASED");
+    const combinedPayments = [
+      ...payments.map(item => ({ ...item, kind: "MILESTONE" })),
+      ...normalizedPhasePayments
+    ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    const sum = (records, field) => Number(records.reduce((total, record) => total + record[field], 0).toFixed(2));
     res.json({
       mode: process.env.PAYOUT_MODE || "DEMO",
       providerConfiguration: {
@@ -53,12 +96,15 @@ router.get("/earnings", async (req, res, next) => {
         adapterAvailable: false
       },
       totals: {
-        totalEarnings: sum(payments, "netAmount"),
-        availableBalance: sum(payments.filter(payment => payment.status === "AVAILABLE"), "netAmount"),
-        pendingApproval: pendingApproval._sum.amount || 0,
+        totalEarnings: Number((sum(payments, "netAmount") + sum(releasedPhasePayments, "netAmount")).toFixed(2)),
+        availableBalance: Number((
+          sum(payments.filter(payment => payment.status === "AVAILABLE"), "netAmount") +
+          sum(releasedPhasePayments, "netAmount")
+        ).toFixed(2)),
+        pendingApproval: Number(((pendingMilestoneApproval._sum.amount || 0) + (pendingPhaseApproval._sum.amount || 0)).toFixed(2)),
         withdrawnAmount: sum(payouts.filter(payout => payout.status === "PAID"), "amount")
       },
-      payments,
+      payments: combinedPayments,
       payouts,
       beneficiaries
     });

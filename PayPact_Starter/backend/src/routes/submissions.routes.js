@@ -365,21 +365,28 @@ router.patch("/:id/review", async (req, res, next) => {
         });
       }
 
-      const remaining = await tx.milestone.count({
-        where: { projectId: submission.projectId, status: { not: "APPROVED" } }
-      });
-      const complete = remaining === 0;
-      await tx.project.update({
-        where: { id: submission.projectId },
-        data: {
-          fundingStatus: complete ? "FULLY_RELEASED" : "PARTIALLY_RELEASED",
-          ...(complete ? { status: "COMPLETED" } : {})
+      if (input.data.action === "APPROVE") {
+        const remaining = await tx.milestone.count({
+          where: { projectId: submission.projectId, status: { not: "APPROVED" } }
+        });
+        const complete = remaining === 0;
+        await tx.project.update({
+          where: { id: submission.projectId },
+          data: {
+            fundingStatus: complete ? "FULLY_RELEASED" : "PARTIALLY_RELEASED",
+            ...(complete ? { status: "COMPLETED" } : {})
+          }
+        });
+        if (complete) {
+          await revokeProjectWorkspace(tx, submission.projectId);
+          await tx.workspaceActivity.create({
+            data: { projectId: submission.projectId, userId: req.user.userId, action: "PROJECT_COMPLETED", details: "All submitted milestones were approved." }
+          });
         }
-      });
-      if (complete) {
-        await revokeProjectWorkspace(tx, submission.projectId);
-        await tx.workspaceActivity.create({
-          data: { projectId: submission.projectId, userId: req.user.userId, action: "PROJECT_COMPLETED", details: "All submitted milestones were approved." }
+      } else {
+        await tx.projectWorkspaceCode.updateMany({
+          where: { projectId: submission.projectId, submittedAt: { not: null } },
+          data: { submittedAt: null, revokedAt: new Date() }
         });
       }
       const actionLabel = input.data.action === "APPROVE" ? "approved" : input.data.action === "REVISION" ? "requested a revision for" : "rejected";

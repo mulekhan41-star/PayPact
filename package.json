@@ -2,14 +2,17 @@
   "name": "paypact",
   "version": "1.0.0",
   "private": true,
+  "dependencies": {
+    "cross-env": "^7.0.3"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  },
   "scripts": {
     "dev": "concurrently --kill-others --names api,web \"npm --prefix PayPact_Starter/backend run dev\" \"npm --prefix PayPact_Starter run dev -- --host 0.0.0.0\"",
     "build": "npm --prefix PayPact_Starter run build",
+    "render-build": "npm --prefix PayPact_Starter install --include=dev && npm --prefix PayPact_Starter/backend install && npm --prefix PayPact_Starter run build",
     "start": "cross-env NODE_ENV=production npm --prefix PayPact_Starter/backend run start",
     "test:phases": "npm --prefix PayPact_Starter/backend test"
-  },
-  "devDependencies": {
-    "concurrently": "^9.2.1",
-    "cross-env": "^7.0.3"
   }
 }

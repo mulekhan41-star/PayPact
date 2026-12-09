@@ -183,10 +183,41 @@ export default function RegistrationWizard({ error, loading, onSubmit, onGoogleA
     setFlowError("");
   }
 
+  function isHttpsOrBlank(value) {
+    const trimmed = String(value || "").trim();
+    if (!trimmed) return true;
+    try {
+      return new URL(trimmed).protocol === "https:";
+    } catch {
+      return false;
+    }
+  }
+
   function moveForward() {
     if (!formRef.current?.reportValidity()) return;
+    if (isClient) {
+      if (!isHttpsOrBlank(form.website)) {
+        setFlowError("Company website must start with https:// or be left blank.");
+        return;
+      }
+    } else {
+      if (!form.skills.length) {
+        setFlowError("Select at least one skill to continue.");
+        return;
+      }
+      if (!isHttpsOrBlank(form.portfolioUrl) || !isHttpsOrBlank(form.githubUrl) || !isHttpsOrBlank(form.linkedinUrl)) {
+        setFlowError("Portfolio, GitHub, and LinkedIn URLs must start with https:// or be left blank.");
+        return;
+      }
+    }
     setFlowError("");
     setStep(current => current + 1);
+  }
+
+  function toggleSkill(skill) {
+    const exists = form.skills.includes(skill);
+    const next = exists ? form.skills.filter(item => item !== skill) : [...form.skills, skill];
+    updateField("skills", next);
   }
 
   function getRegistrationPayload() {
@@ -206,8 +237,9 @@ export default function RegistrationWizard({ error, loading, onSubmit, onGoogleA
   async function sendOtp(event) {
     if (otpRequestInFlight.current) return;
     if (!formRef.current?.reportValidity()) return;
-    if (requestedEmail === form.email.trim().toLowerCase() && resendSeconds > 0) {
-      setFlowError(`Wait ${resendSeconds} seconds before requesting another code.`);
+    if (!googleCredential && requestedEmail === form.email.trim().toLowerCase() && resendSeconds > 0) {
+      setFlowError("");
+      setStep(4);
       return;
     }
     if (form.phone && !toE164(form.callingCode, form.phone)) {
@@ -409,12 +441,26 @@ export default function RegistrationWizard({ error, loading, onSubmit, onGoogleA
                   <FormField id="reg-name" label="Full name" value={form.name} onChange={event => updateField("name", event.target.value)} autoComplete="name" minLength={2} maxLength={100} readOnly={Boolean(googleProfile?.name)} required />
                   <FormField id="reg-email" label={googleProfile ? "Verified Google email" : "Email address"} type="email" value={form.email} onChange={event => updateField("email", event.target.value)} autoComplete="email" maxLength={254} readOnly={Boolean(googleProfile?.email)} required />
                   <FormField id="reg-title" label="Professional title" value={form.professionalTitle} onChange={event => updateField("professionalTitle", event.target.value)} maxLength={120} placeholder="e.g. Frontend developer" required />
-                  <label className="pp-field" htmlFor="reg-skills"><span>Skills (select one or more)</span>
-                    <select id="reg-skills" multiple value={form.skills} onChange={event => updateField("skills", Array.from(event.target.selectedOptions, option => option.value))} required>
-                      {skillOptions.map(skill => <option key={skill} value={skill}>{skill}</option>)}
-                    </select>
-                    <small>Use Ctrl (Windows/Linux) or Command (Mac) to select multiple skills.</small>
-                  </label>
+                  <div className="pp-field">
+                    <span>Skills (select one or more)</span>
+                    <div className="pp-skill-chips" role="group" aria-label="Skills">
+                      {skillOptions.map(skill => {
+                        const selected = form.skills.includes(skill);
+                        return (
+                          <button
+                            key={skill}
+                            type="button"
+                            className={`pp-skill-chip${selected ? " is-selected" : ""}`}
+                            aria-pressed={selected}
+                            onClick={() => toggleSkill(skill)}
+                          >
+                            {selected && <Check size={12} />} {skill}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <small>{form.skills.length ? `${form.skills.length} skill(s) selected.` : "Tap one or more skills above."}</small>
+                  </div>
                   <label className="pp-field" htmlFor="reg-experience"><span>Experience level</span>
                     <select id="reg-experience" value={form.experienceLevel} onChange={event => updateField("experienceLevel", event.target.value)} required>
                       {["Beginner", "Intermediate", "Advanced", "Professional"].map(level => <option key={level}>{level}</option>)}
@@ -486,7 +532,7 @@ export default function RegistrationWizard({ error, loading, onSubmit, onGoogleA
                 else setStep(current => Math.max(1, current - 1));
               }}><ChevronLeft size={16} /> Back</Button>
               {step === 2 && <Button type="button" onClick={moveForward}>Contact details <ArrowRight size={16} /></Button>}
-              {step === 3 && <Button type="submit" disabled={otpBusy || loading || (!googleCredential && requestedEmail === form.email.trim().toLowerCase() && resendSeconds > 0)}>{otpBusy ? <><LoaderCircle size={16} className="pp-spinner" /> {googleCredential ? "Creating account…" : "Requesting…"}</> : googleCredential ? <>Create account <ArrowRight size={16} /></> : requestedEmail === form.email.trim().toLowerCase() && resendSeconds > 0 ? <>Wait {resendSeconds}s to resend <ArrowRight size={16} /></> : <>Send email verification code <ArrowRight size={16} /></>}</Button>}
+              {step === 3 && <Button type="submit" disabled={otpBusy || loading}>{otpBusy ? <><LoaderCircle size={16} className="pp-spinner" /> {googleCredential ? "Creating account…" : "Requesting…"}</> : googleCredential ? <>Create account <ArrowRight size={16} /></> : requestedEmail === form.email.trim().toLowerCase() && resendSeconds > 0 ? <>Enter existing verification code <ArrowRight size={16} /></> : <>Send email verification code <ArrowRight size={16} /></>}</Button>}
               {step === 4 && <Button type="submit" disabled={otpBusy || otpDigits.some(digit => !digit)}>{otpBusy || loading ? <><LoaderCircle size={16} className="pp-spinner" /> Verifying…</> : <>Verify email & create account <ArrowRight size={16} /></>}</Button>}
             </div>
           )}

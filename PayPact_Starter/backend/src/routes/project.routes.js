@@ -7,6 +7,21 @@ import { issueProjectWorkspaceCode, revokeProjectWorkspace } from "../services/w
 
 const router = Router();
 
+function containsSearch(value) {
+  return String(process.env.DATABASE_URL || "").startsWith("postgres")
+    ? { contains: value, mode: "insensitive" }
+    : { contains: value };
+}
+
+function parseSkillsJson(skills) {
+  try {
+    const parsed = JSON.parse(skills || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 const milestoneInput = z.object({
   title: z.string().trim().min(2).max(120),
   description: z.string().trim().max(2000).optional().default(""),
@@ -130,13 +145,17 @@ router.get("/freelancers", async (req, res, next) => {
     }
 
     const search = String(req.query.search || "").trim();
+    const searchFilter = search ? containsSearch(search) : null;
     const freelancers = await prisma.user.findMany({
       where: {
         role: "FREELANCER",
-        ...(search ? {
+        emailVerified: true,
+        ...(searchFilter ? {
           OR: [
-            { name: { contains: search } },
-            { bio: { contains: search } }
+            { name: searchFilter },
+            { bio: searchFilter },
+            { freelancerProfile: { professionalTitle: searchFilter } },
+            { freelancerProfile: { skills: searchFilter } }
           ]
         } : {})
       },
@@ -147,7 +166,16 @@ router.get("/freelancers", async (req, res, next) => {
         bio: true,
         website: true,
         freelancerProfile: {
-          select: { allowClientEmailVisibility: true }
+          select: {
+            allowClientEmailVisibility: true,
+            professionalTitle: true,
+            skills: true,
+            experienceLevel: true,
+            city: true,
+            country: true,
+            portfolioUrl: true,
+            githubUrl: true
+          }
         },
         freelancerProjects: {
           where: { status: { in: ["IN_PROGRESS", "COMPLETED"] } },
@@ -162,6 +190,12 @@ router.get("/freelancers", async (req, res, next) => {
       freelancers: freelancers.map(({ email, freelancerProfile, freelancerProjects, ...freelancer }) => ({
         ...freelancer,
         ...(freelancerProfile?.allowClientEmailVisibility ? { email } : {}),
+        professionalTitle: freelancerProfile?.professionalTitle || null,
+        skills: parseSkillsJson(freelancerProfile?.skills),
+        experienceLevel: freelancerProfile?.experienceLevel || null,
+        location: [freelancerProfile?.city, freelancerProfile?.country].filter(Boolean).join(", ") || null,
+        portfolioUrl: freelancerProfile?.portfolioUrl || freelancer.website || null,
+        githubUrl: freelancerProfile?.githubUrl || null,
         assignedProjectCount: freelancerProjects.length
       }))
     });
@@ -177,14 +211,15 @@ router.get("/available", async (req, res, next) => {
     }
 
     const search = String(req.query.search || "").trim();
+    const searchFilter = search ? containsSearch(search) : null;
     const projects = await prisma.project.findMany({
       where: {
         status: "OPEN",
         freelancerId: null,
-        ...(search ? {
+        ...(searchFilter ? {
           OR: [
-            { title: { contains: search } },
-            { description: { contains: search } }
+            { title: searchFilter },
+            { description: searchFilter }
           ]
         } : {})
       },
@@ -546,23 +581,98 @@ router.patch("/:id/cancel", async (req, res, next) => {
   }
 });
 
+router.patch("/:id/assign", async (req, res, next) => {
+  try {
+    if (req.user.role !== "CLIENT") {
+      return res.status(403).json({ message: "Only clients can assign freelancers to projects." });
+    }
+    const input = z.object({ freelancerId: z.string().trim().min(1) }).safeParse(req.body);
+    if (!input.success) {
+      return res.status(400).json({ message: "Select a valid freelancer to assign." });
+    }
+
+    const freelancer = await prisma.user.findFirst({
+      where: { id: input.data.freelancerId, role: "FREELANCER", emailVerified: true },
+      select: { id: true, name: true }
+    });
+    if (!freelancer) {
+      return res.status(404).json({ message: "Selected freelancer account was not found." });
+    }
+
+    const result = await prisma.$transaction(async tx => {
+      const existing = await tx.project.findFirst({
+        where: { id: req.params.id, clientId: req.user.userId },
+        select: { id: true, status: true, freelancerId: true, title: true }
+      });
+      if (!existing) return { error: "NOT_FOUND" };
+      if (existing.status !== "OPEN" || existing.freelancerId) return { error: "CONFLICT" };
+
+      const assigned = await tx.project.updateMany({
+        where: { id: existing.id, clientId: req.user.userId, status: "OPEN", freelancerId: null },
+        data: { freelancerId: freelancer.id, status: "IN_PROGRESS" }
+      });
+      if (!assigned.count) return { error: "CONFLICT" };
+
+      const firstPhase = await tx.projectPhase.findFirst({
+        where: { projectId: existing.id, phaseNumber: 1 }
+      });
+      if (firstPhase) {
+        await tx.projectPhase.updateMany({
+          where: { id: firstPhase.id, projectId: existing.id, status: "LOCKED" },
+          data: { status: "READY_TO_START" }
+        });
+      }
+      await recordEvent(tx, existing.id, req.user.userId, `Client assigned ${freelancer.name} to the project.`);
+      await notify(
+        tx,
+        freelancer.id,
+        "Assigned to project",
+        `You have been assigned to “${existing.title}”. Phase 1 is ready to start, and you can generate your workspace code in Universal Workspace Access.`,
+        { type: "PROJECT_ASSIGNED", projectId: existing.id }
+      );
+      return {
+        project: await tx.project.findUnique({
+          where: { id: existing.id },
+          include: projectInclude(req.user.role)
+        })
+      };
+    });
+
+    if (result.error === "NOT_FOUND") return res.status(404).json({ message: "Project not found." });
+    if (result.error === "CONFLICT") return res.status(409).json({ message: "Only an open, unassigned project can be assigned." });
+    res.json({ project: applyFreelancerEmailPrivacy(result.project) });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.patch("/:id/reassign", async (req, res, next) => {
   try {
     if (req.user.role !== "CLIENT") return res.status(403).json({ message: "Only the project client can reassign a freelancer." });
     const result = await prisma.$transaction(async tx => {
       const project = await tx.project.findFirst({
         where: { id: req.params.id, clientId: req.user.userId },
-        include: { milestones: true }
+        include: {
+          milestones: true,
+          phases: { include: { payment: true, submissions: { select: { id: true }, take: 1 } } }
+        }
       });
       if (!project) return { error: "NOT_FOUND" };
       if (project.status !== "IN_PROGRESS" || !project.freelancerId) return { error: "CONFLICT" };
-      if (project.fundingStatus !== "UNFUNDED" || project.milestones.some(item => item.status !== "PENDING")) {
+      const phaseWorkStarted = project.phases.some(phase =>
+        !["LOCKED", "READY_TO_START"].includes(phase.status) || phase.payment || phase.submissions.length > 0
+      );
+      if (project.fundingStatus !== "UNFUNDED" || project.milestones.some(item => item.status !== "PENDING") || phaseWorkStarted) {
         return { error: "WORK_STARTED" };
       }
       const previousFreelancerId = project.freelancerId;
       await revokeProjectWorkspace(tx, project.id);
       await tx.workspaceActivity.create({
         data: { projectId: project.id, userId: req.user.userId, action: "PROJECT_REASSIGNED", details: "Client reopened the project; previous workspace access was revoked." }
+      });
+      await tx.projectPhase.updateMany({
+        where: { projectId: project.id, status: "READY_TO_START" },
+        data: { status: "LOCKED" }
       });
       await tx.project.update({
         where: { id: project.id },

@@ -4549,6 +4549,59 @@ textarea:focus-visible {
   }
 }
 
+.pp-skill-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.pp-skill-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--pp-line);
+  border-radius: 999px;
+  padding: 6px 11px;
+  color: #cbd5e1;
+  background: rgba(5, 10, 23, .45);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color .16s ease, background .16s ease, color .16s ease;
+}
+
+.pp-skill-chip:hover {
+  border-color: rgba(139, 92, 246, .6);
+  color: #f8fafc;
+}
+
+.pp-skill-chip.is-selected {
+  border-color: rgba(139, 92, 246, .85);
+  color: #ffffff;
+  background: rgba(139, 92, 246, .24);
+}
+
+.assignControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.assignControls select {
+  flex: 1 1 180px;
+  min-width: 0;
+  min-height: 36px;
+  border: 1px solid var(--pp-line);
+  border-radius: 9px;
+  padding: 6px 10px;
+  color: #eef0ff;
+  background: rgba(5, 10, 23, .5);
+  font-size: 10px;
+  color-scheme: dark;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pp-button:hover:not(:disabled),
   .pp-feature-card:hover,
