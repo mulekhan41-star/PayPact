@@ -6,10 +6,13 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:net";
 import { after, before, test } from "node:test";
+import bcrypt from "bcryptjs";
 
 const backendDir = process.cwd();
 const tempDir = await mkdtemp(join(tmpdir(), "paypact-email-test-"));
 const databaseUrl = `file:${join(tempDir, "email-test.db")}`;
+const testOtp = "012345";
+const testOtpHash = await bcrypt.hash(testOtp, 4);
 let server;
 let baseUrl;
 let output = "";
@@ -77,16 +80,6 @@ async function stopApi(child) {
   ]);
 }
 
-async function waitForOtp(email, start = 0) {
-  for (let attempt = 0; attempt < 30; attempt += 1) {
-    const line = output.slice(start).split("\n").findLast(value => value.includes(`${email} -> `));
-    const otp = line?.match(/ -> (\d{6})$/)?.[1];
-    if (otp) return otp;
-    await delay(50);
-  }
-  assert.fail(`Development OTP was not logged for ${email}.\n${output}`);
-}
-
 function registrationData(role, email, phoneNumber = "") {
   const common = {
     name: role === "CLIENT" ? "Client Test" : "Freelancer Test",
@@ -125,14 +118,20 @@ function registrationData(role, email, phoneNumber = "") {
 }
 
 async function requestRegistration(data) {
-  const outputStart = output.length;
   const requested = await request("/api/auth/email-verification/request", {
     method: "POST",
     body: data
   });
+  if (requested.response.ok) {
+    const user = await testPrisma.user.findUnique({ where: { email: data.email } });
+    await testPrisma.emailVerification.update({
+      where: { userId: user.id },
+      data: { otpHash: testOtpHash }
+    });
+  }
   return {
     ...requested,
-    otp: requested.response.ok ? await waitForOtp(data.email, outputStart) : null
+    otp: requested.response.ok ? testOtp : null
   };
 }
 
@@ -289,14 +288,36 @@ test("email OTP expiry, attempt limit, and resend cooldown are enforced", async 
   const cooldownEmail = "cooldown@paypact-test.invalid";
   const cooldown = await requestRegistration(registrationData("CLIENT", cooldownEmail));
   assert.equal(cooldown.response.status, 200);
-  const outputBeforeResend = output.length;
   const resend = await request("/api/auth/email-verification/resend", {
     method: "POST",
     body: { email: cooldownEmail }
   });
   assert.equal(resend.response.status, 200);
   assert.ok(resend.data.resendAfterSeconds > 0 && resend.data.resendAfterSeconds <= 60);
-  assert.equal(output.length, outputBeforeResend);
+
+  const cooldownUser = await testPrisma.user.findUnique({ where: { email: cooldownEmail } });
+  await testPrisma.emailVerification.update({
+    where: { userId: cooldownUser.id },
+    data: { createdAt: new Date(Date.now() - 61_000) }
+  });
+  const resent = await request("/api/auth/email-verification/resend", {
+    method: "POST",
+    body: { email: cooldownEmail }
+  });
+  assert.equal(resent.response.status, 200, JSON.stringify(resent.data));
+  assert.equal(resent.data.expiresInSeconds, 300);
+  const resentRecord = await testPrisma.emailVerification.findUnique({ where: { userId: cooldownUser.id } });
+  assert.equal(resentRecord.attempts, 0);
+  assert.ok(resentRecord.expiresAt > new Date());
+  await testPrisma.emailVerification.update({
+    where: { userId: cooldownUser.id },
+    data: { otpHash: testOtpHash }
+  });
+  const resentVerify = await request("/api/auth/email-verification/verify", {
+    method: "POST",
+    body: { email: cooldownEmail, otp: testOtp }
+  });
+  assert.equal(resentVerify.response.status, 200, JSON.stringify(resentVerify.data));
 });
 
 test("a pending registration can safely update its submitted details before verification", async () => {
@@ -353,7 +374,7 @@ test("email OTP requests remain rate limited per email address", async () => {
   assert.match(limited.data.message, /too many email verification requests/i);
 });
 
-test("email delivery fails closed without SMTP configuration", async () => {
+test("local email delivery fails closed without SMTP configuration", async () => {
   await stopApi(server);
   const api = await startApi("email");
   server = api.child;

@@ -7,10 +7,13 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:net";
 import { after, before, test } from "node:test";
+import bcrypt from "bcryptjs";
 
 const backendDir = process.cwd();
 const tempDir = await mkdtemp(join(tmpdir(), "paypact-phase-test-"));
 const databaseUrl = `file:${join(tempDir, "phase-test.db")}`;
+const testOtp = "012345";
+const testOtpHash = await bcrypt.hash(testOtp, 4);
 let server;
 let baseUrl;
 let output = "";
@@ -42,16 +45,6 @@ async function request(path, { token, method = "GET", body, headers = {} } = {})
   return { response, data };
 }
 
-async function waitForOtp(email, start = 0) {
-  for (let attempt = 0; attempt < 30; attempt += 1) {
-    const line = output.slice(start).split("\n").findLast(value => value.includes(`${email} -> `));
-    const otp = line?.match(/ -> (\d{6})$/)?.[1];
-    if (otp) return otp;
-    await delay(50);
-  }
-  assert.fail(`Development OTP was not logged for ${email}.\n${output}`);
-}
-
 async function register(role, suffix) {
   const email = `${role.toLowerCase()}-${suffix}@paypact-test.invalid`;
   const registration = {
@@ -68,16 +61,19 @@ async function register(role, suffix) {
     state: "Test State",
     country: "United States"
   };
-  const outputStart = output.length;
   const requestOtp = await request("/api/auth/email-verification/request", {
     method: "POST",
     body: registration
   });
   assert.equal(requestOtp.response.status, 200, JSON.stringify(requestOtp.data));
-  const otp = await waitForOtp(email, outputStart);
+  const user = await testPrisma.user.findUnique({ where: { email } });
+  await testPrisma.emailVerification.update({
+    where: { userId: user.id },
+    data: { otpHash: testOtpHash }
+  });
   const verifyOtp = await request("/api/auth/email-verification/verify", {
     method: "POST",
-    body: { email, otp }
+    body: { email, otp: testOtp }
   });
   assert.equal(verifyOtp.response.status, 200, JSON.stringify(verifyOtp.data));
   return verifyOtp.data;

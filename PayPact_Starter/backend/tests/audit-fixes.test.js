@@ -6,10 +6,13 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:net";
 import { after, before, test } from "node:test";
+import bcrypt from "bcryptjs";
 
 const backendDir = process.cwd();
 const tempDir = await mkdtemp(join(tmpdir(), "paypact-audit-test-"));
 const databaseUrl = `file:${join(tempDir, "audit-test.db")}`;
+const testOtp = "012345";
+const testOtpHash = await bcrypt.hash(testOtp, 4);
 let server;
 let baseUrl;
 let output = "";
@@ -36,16 +39,6 @@ async function request(path, { token, method = "GET", body } = {}) {
     body: body && !(body instanceof FormData) ? JSON.stringify(body) : body
   });
   return { response, data: await response.json().catch(() => ({})) };
-}
-
-async function waitForOtp(email, start = 0) {
-  for (let attempt = 0; attempt < 30; attempt += 1) {
-    const line = output.slice(start).split("\n").findLast(value => value.includes(`${email} -> `));
-    const otp = line?.match(/ -> (\d{6})$/)?.[1];
-    if (otp) return otp;
-    await delay(50);
-  }
-  assert.fail(`Development OTP was not logged for ${email}.\n${output}`);
 }
 
 async function registerUser(role, email, name) {
@@ -76,13 +69,16 @@ async function registerUser(role, email, name) {
       state: "Karnataka",
       country: "India"
     };
-  const start = output.length;
   const reqRes = await request("/api/auth/email-verification/request", { method: "POST", body: payload });
   assert.equal(reqRes.response.status, 200, JSON.stringify(reqRes.data));
-  const otp = await waitForOtp(email, start);
+  const user = await testPrisma.user.findUnique({ where: { email } });
+  await testPrisma.emailVerification.update({
+    where: { userId: user.id },
+    data: { otpHash: testOtpHash }
+  });
   const verRes = await request("/api/auth/email-verification/verify", {
     method: "POST",
-    body: { email, otp }
+    body: { email, otp: testOtp }
   });
   assert.equal(verRes.response.status, 200, JSON.stringify(verRes.data));
   return verRes.data;

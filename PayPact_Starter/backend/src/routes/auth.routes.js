@@ -192,7 +192,13 @@ function emailOtpDeliveryFailure(res, error, operation) {
     console.error(`Email verification ${operation} failed (${providerCode}).`);
   }
   const message = {
-    SMTP_NOT_CONFIGURED: "Email delivery is not configured. Set SMTP_USER and SMTP_PASS in backend/.env, or use OTP_MODE=dev locally.",
+    DEV_MODE_EMAIL_REQUIRED: "OTP_MODE=dev does not deliver email. Set OTP_MODE=email and configure local SMTP.",
+    RESEND_NOT_CONFIGURED: "Email delivery is not configured. Set RESEND_API_KEY in the backend environment.",
+    EMAIL_FROM_NOT_CONFIGURED: "Email delivery is not configured. Set EMAIL_FROM to a sender verified with Resend.",
+    RESEND_TIMEOUT: "The email provider timed out. Please try again.",
+    RESEND_NETWORK_ERROR: "Could not reach the email provider. Please try again.",
+    RESEND_API_ERROR: "The email provider could not accept this message. Check the Resend API key and verified sender.",
+    SMTP_NOT_CONFIGURED: "Email delivery is not configured. Set SMTP_USER and SMTP_PASS in backend/.env for local SMTP delivery.",
     SMTP_INVALID_CONFIGURATION: "Email server configuration is invalid. Check SMTP_HOST, SMTP_PORT, and SMTP_SECURE.",
     EAUTH: "Email server authentication failed. Check the SMTP credentials in backend/.env.",
     ETIMEDOUT: "Connection to the SMTP email server timed out. Check SMTP_HOST, SMTP_PORT, and network access.",
@@ -200,7 +206,7 @@ function emailOtpDeliveryFailure(res, error, operation) {
     ENOTFOUND: "The configured SMTP host could not be resolved. Check SMTP_HOST.",
     ESOCKET: "Could not establish a secure connection to the SMTP server. Check SMTP_PORT and SMTP_SECURE.",
     SMTP_RECIPIENT_NOT_ACCEPTED: "The email provider did not accept this address. Check the email address and try again."
-  }[providerCode] || "Email delivery failed. Check the backend SMTP settings and try again.";
+  }[providerCode] || "Email delivery failed. Check the backend email provider settings and try again.";
   return res.status(503).json({
     message
   });

@@ -33,11 +33,19 @@ Copy `PayPact_Starter/backend/.env.example` to `PayPact_Starter/backend/.env` if
 
 The client ID is public configuration; the backend verifies each Google ID token against `GOOGLE_CLIENT_ID` using Google's verification library and requires a verified email. Do not put a Google Client Secret or any other secret in a `VITE_*` variable, frontend source, or GitHub. This popup flow does not use a client secret. New Google users choose Client or Freelancer, complete the regular profile and password fields, and are registered with Google's verified email without a separate OTP. Existing email-verified accounts link securely by verified email. Linked Google sign-in updates the PayPact profile name from Google's verified account name.
 
-Manual Client and Freelancer registrations require Email OTP verification and explicit contact-data consent. Google registration uses Google's verified email instead of a separate OTP and still requires explicit contact-data consent. Phone and WhatsApp numbers remain optional profile contact fields and are not used for verification. In local development, set `NODE_ENV=development` and `OTP_MODE=dev`; the six-digit email OTP is printed only in the backend terminal and is never returned by the API. This mode is rejected in production.
+Manual Client and Freelancer registrations require Email OTP verification and explicit contact-data consent. Google registration uses Google's verified email instead of a separate OTP and still requires explicit contact-data consent. Phone and WhatsApp numbers remain optional profile contact fields and are not used for verification. OTP values are never written to logs or returned by the API. `OTP_MODE=dev` is reserved for automated tests; use SMTP locally for interactive registration.
 
-For real email delivery, set `OTP_MODE=email` and configure backend-only SMTP credentials (`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, and optionally `SMTP_FROM`). Alternatively use `SMTP_SERVICE=gmail` with a Gmail app password. Registration and password-recovery OTPs are sent by email; OTP values are never included in public API responses. SMTP delivery cannot be tested until valid provider credentials are configured.
+For local email delivery, set `OTP_MODE=email` and configure backend-only SMTP credentials (`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, and optionally `SMTP_FROM`). Alternatively use `SMTP_SERVICE=gmail` with a Gmail app password. Production uses the Resend Node.js SDK over HTTPS and requires backend-only `RESEND_API_KEY` and `EMAIL_FROM` values. Registration and password-recovery OTPs use the same delivery provider.
 
-OTP emails use the PayPact shield-and-wordmark branding, a plain-text fallback, and an inline CID logo attachment. The sender display name is **PayPact**; the configured `SMTP_FROM` (or `SMTP_USER`) address remains the sender address. Gmail controls whether it displays a “via” label.
+OTP emails use the PayPact shield-and-wordmark branding, a responsive HTML layout, a plain-text fallback, and an inline logo. Production `EMAIL_FROM` must be a sender address verified with Resend; the sender display name defaults to **PayPact** when the value is a bare address.
+
+### Configure Resend on Render
+
+1. Create a Resend account and generate an API key from its dashboard.
+2. Verify a sending domain or sender address in Resend and complete any required DNS verification.
+3. In the Render service's **Environment** settings, add `NODE_ENV=production`, `OTP_MODE=email`, `RESEND_API_KEY` (the API key from Resend), and `EMAIL_FROM` (the verified sender address, optionally formatted as `PayPact <your-verified-address>`). Keep the key in Render's backend environment only.
+4. Deploy the updated backend code. Confirm the Render deployment finishes and the service becomes healthy.
+5. Register using a new email address whose inbox you can access, enter the received code, then sign in. A successful provider API response means Resend accepted the message; it does not guarantee inbox placement.
 
 ### Development-only admin cleanup
 
@@ -73,9 +81,9 @@ The backend runs Prisma Client generation before starting. Health endpoints:
 - `GET /api/health` — API status and configured demo payment mode
 - `GET /api/health/ready` — API and database readiness
 
-### Test registration with development OTP and Google Sign-In
+### Test registration with email OTP and Google Sign-In
 
-Set `NODE_ENV=development` and `OTP_MODE=dev` in `PayPact_Starter/backend/.env`, then start the application from the repository root:
+Configure local SMTP in `PayPact_Starter/backend/.env`, set `NODE_ENV=development` and `OTP_MODE=email`, then start the application from the repository root:
 
 ```bash
 npm run dev
@@ -85,7 +93,7 @@ Run through these checks in the browser:
 
 1. Create a Client account and a Freelancer account, completing the role-specific profile and consent.
 2. Leave the website, portfolio, GitHub, and LinkedIn fields empty where available. Continue registration; blank optional URLs are accepted.
-3. For each account, read the six-digit code in the backend terminal and enter it in the browser. The code is not sent by email or returned by the API in this mode.
+3. For each account, retrieve the six-digit code from the inbox and enter it in the browser. OTP codes are not logged or returned by the API.
 4. Sign out and sign in with each account's email and password.
 5. Select **Continue with Google**. Existing email-verified accounts link by matching verified email; new Google users select a role and finish the profile without a separate OTP.
 6. Open **Profile** and confirm the Google-linked account name and email. Open each role's dashboard and check existing projects and project workflows.
@@ -112,7 +120,7 @@ Configure working SMTP credentials in `PayPact_Starter/backend/.env`, set `OTP_M
 npm run dev
 ```
 
-Register with an email inbox you can access and enter the received code. The backend rejects development OTP mode in production. Real delivery has not been verified until configured SMTP credentials successfully deliver an email.
+Register with an email inbox you can access and enter the received code. Production uses Resend; local development uses the configured SMTP server. Real production delivery has not been verified until a configured Resend account successfully delivers an email.
 
 To run the frontend and backend separately, use `npm run dev` from `PayPact_Starter` for Vite and `npm run dev` from `PayPact_Starter/backend` for Express. Backend integration tests use isolated SQLite databases:
 
@@ -138,6 +146,7 @@ Backend variables (`PayPact_Starter/backend/.env`):
 | Variable | Purpose | Default |
 | --- | --- | --- |
 | `PORT` | Express listen port | `5000` |
+| `NODE_ENV` | Runtime environment (`production` requires Resend email configuration) | `development` |
 | `DATABASE_URL` | Prisma SQLite connection (relative to `backend/prisma/schema.prisma`) | `file:./dev.db` |
 | `JWT_SECRET` | JWT signing secret; at least 24 characters | Required |
 | `PAYMENT_MODE` | Payment adapter mode | `DEMO` |
@@ -146,9 +155,10 @@ Backend variables (`PayPact_Starter/backend/.env`):
 | `GOOGLE_CLIENT_ID` | Audience accepted by server-side Google ID-token verification | Optional |
 | `ADMIN_EMAILS` | Comma-separated verified emails authorized to see admin tools | Unset |
 | `ADMIN_TEST_CLEANUP_ENABLED` | Explicit opt-in for development-only test data cleanup | `false` |
-| `OTP_MODE` | Email verification mode (`dev` for local development/test or `email` for SMTP) | `dev` |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE` | SMTP server configuration when `OTP_MODE=email` | Provider-specific |
-| `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Backend-only SMTP authentication and sender address | Required for email mode |
+| `OTP_MODE` | Email verification mode (`email` for delivery; `dev` is test-only) | `email` |
+| `RESEND_API_KEY`, `EMAIL_FROM` | Backend-only Resend API key and verified sender; required in production | Required in production |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE` | Local SMTP server configuration when `OTP_MODE=email` | Provider-specific |
+| `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Backend-only local SMTP authentication and sender address | Required for local SMTP |
 | `SMTP_SERVICE` | Nodemailer service shortcut, e.g. `gmail`, when no SMTP host is supplied | Optional |
 
 Only `PAYMENT_MODE=DEMO` and `PAYOUT_MODE=DEMO` are accepted. The payment adapter lives in `backend/src/services/payment-provider.js`; replace it with a verified provider adapter and webhook-backed transaction state before introducing any real payment flow. Never put payment secrets in frontend variables.

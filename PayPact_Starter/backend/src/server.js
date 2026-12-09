@@ -25,6 +25,14 @@ if (!["dev", "email"].includes(process.env.OTP_MODE)) {
 if (process.env.NODE_ENV === "production" && process.env.OTP_MODE !== "email") {
   throw new Error("OTP_MODE=dev is not allowed in production.");
 }
+if (process.env.NODE_ENV === "production" && process.env.OTP_MODE === "email") {
+  if (!process.env.RESEND_API_KEY?.trim()) {
+    throw new Error("Configure RESEND_API_KEY in the backend environment for production email delivery.");
+  }
+  if (!process.env.EMAIL_FROM?.trim()) {
+    throw new Error("Configure EMAIL_FROM with a sender verified by Resend.");
+  }
+}
 if (process.env.PAYMENT_MODE && process.env.PAYMENT_MODE !== "DEMO") {
   throw new Error("Only PAYMENT_MODE=DEMO is implemented. Do not configure live payments until a verified provider adapter is added.");
 }

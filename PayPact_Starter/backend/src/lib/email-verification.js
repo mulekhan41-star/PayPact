@@ -1,6 +1,7 @@
 import { randomInt } from "node:crypto";
 import bcrypt from "bcryptjs";
 import nodemailer from "nodemailer";
+import { Resend } from "resend";
 
 export class EmailDeliveryError extends Error {
   constructor(code) {
@@ -8,6 +9,8 @@ export class EmailDeliveryError extends Error {
     this.code = code;
   }
 }
+
+const emailDeliveryTimeoutMs = 10_000;
 
 export function generateEmailOtp() {
   return String(randomInt(0, 1_000_000)).padStart(6, "0");
@@ -39,14 +42,14 @@ function escapeHtml(value) {
   })[character]);
 }
 
-export function createOtpEmailMessage({ email, otp, purpose, expiresInMinutes }) {
+export function createOtpEmailMessage({ email, otp, purpose, expiresInMinutes, senderAddress }) {
   const registration = purpose === "registration";
   const subject = registration ? "Verify your PayPact account" : "Your PayPact password reset code";
   const action = registration ? "verify your email address" : "reset your PayPact password";
   const heading = registration ? "Verify your PayPact account" : "Reset your PayPact password";
   const safeOtp = escapeHtml(otp);
   const safeEmail = escapeHtml(email);
-  const configuredFrom = process.env.SMTP_FROM || process.env.SMTP_USER || "";
+  const configuredFrom = senderAddress || process.env.SMTP_FROM || process.env.SMTP_USER || "";
   const fromAddress = configuredFrom.match(/<([^<>]+)>/)?.[1]?.trim() || configuredFrom.trim();
   const text = `Use this six-digit code to ${action}: ${otp}. It expires in ${expiresInMinutes} minutes. If you did not request this, do not share the code and ignore this email.\n\nThe PayPact Team`;
   const html = `<!doctype html>
@@ -109,10 +112,60 @@ function createSmtpTransport() {
       host: SMTP_HOST,
       port,
       secure: SMTP_SECURE === "true",
-      auth
+      auth,
+      connectionTimeout: emailDeliveryTimeoutMs,
+      greetingTimeout: emailDeliveryTimeoutMs,
+      socketTimeout: emailDeliveryTimeoutMs
     });
   }
-  return nodemailer.createTransport({ service: SMTP_SERVICE || "gmail", auth });
+  return nodemailer.createTransport({
+    service: SMTP_SERVICE || "gmail",
+    auth,
+    connectionTimeout: emailDeliveryTimeoutMs,
+    greetingTimeout: emailDeliveryTimeoutMs,
+    socketTimeout: emailDeliveryTimeoutMs
+  });
+}
+
+function getResendSender() {
+  const configuredFrom = process.env.EMAIL_FROM?.trim();
+  if (!configuredFrom) throw new EmailDeliveryError("EMAIL_FROM_NOT_CONFIGURED");
+  return configuredFrom.includes("<") ? configuredFrom : `PayPact <${configuredFrom}>`;
+}
+
+async function deliverWithResend({ email, otp, purpose, expiresInMinutes }) {
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  if (!apiKey) throw new EmailDeliveryError("RESEND_NOT_CONFIGURED");
+
+  const sender = getResendSender();
+  const message = createOtpEmailMessage({ email, otp, purpose, expiresInMinutes, senderAddress: sender });
+  const resend = new Resend(apiKey);
+  const signal = AbortSignal.timeout(emailDeliveryTimeoutMs);
+  let result;
+  try {
+    result = await resend.emails.send({
+      from: sender,
+      to: [email],
+      subject: message.subject,
+      html: message.html,
+      text: message.text,
+      attachments: message.attachments.map(attachment => ({
+        filename: attachment.filename,
+        content: attachment.content,
+        contentType: attachment.contentType,
+        contentId: attachment.cid
+      }))
+    }, { signal });
+  } catch (error) {
+    const timedOut = signal.aborted || error?.name === "AbortError" || error?.name === "TimeoutError";
+    throw new EmailDeliveryError(timedOut ? "RESEND_TIMEOUT" : "RESEND_NETWORK_ERROR");
+  }
+
+  if (signal.aborted) throw new EmailDeliveryError("RESEND_TIMEOUT");
+  if (result.error) {
+    throw new EmailDeliveryError(result.error.statusCode === null ? "RESEND_NETWORK_ERROR" : "RESEND_API_ERROR");
+  }
+  if (!result.data?.id) throw new EmailDeliveryError("RESEND_API_ERROR");
 }
 
 export async function deliverOtpEmail({ email, otp, purpose, expiresInMinutes }) {
@@ -120,14 +173,18 @@ export async function deliverOtpEmail({ email, otp, purpose, expiresInMinutes })
     if (process.env.NODE_ENV === "production") {
       throw new EmailDeliveryError("DEV_MODE_DISABLED_IN_PRODUCTION");
     }
-    if (process.env.NODE_ENV !== "development" && process.env.NODE_ENV !== "test") {
+    if (process.env.NODE_ENV === "test") return;
+    if (process.env.NODE_ENV !== "development") {
       throw new EmailDeliveryError("DEV_MODE_REQUIRES_DEVELOPMENT");
     }
-    console.info(`[DEV EMAIL OTP] ${email} -> ${otp}`);
-    return;
+    throw new EmailDeliveryError("DEV_MODE_EMAIL_REQUIRED");
   }
   if (process.env.OTP_MODE !== "email") {
     throw new EmailDeliveryError("EMAIL_OTP_MODE_NOT_CONFIGURED");
+  }
+
+  if (process.env.NODE_ENV === "production") {
+    return deliverWithResend({ email, otp, purpose, expiresInMinutes });
   }
 
   let info;

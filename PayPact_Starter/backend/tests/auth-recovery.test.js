@@ -6,11 +6,14 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:net";
 import { after, before, test } from "node:test";
+import bcrypt from "bcryptjs";
 
 const backendDir = process.cwd();
 const tempDir = await mkdtemp(join(tmpdir(), "paypact-auth-test-"));
 const databaseUrl = `file:${join(tempDir, "auth-test.db")}`;
 const jwtSecret = "paypact-auth-test-jwt-secret-at-least-32-chars";
+const testOtp = "012345";
+const testOtpHash = await bcrypt.hash(testOtp, 4);
 let server;
 let baseUrl;
 let output = "";
@@ -36,18 +39,7 @@ async function request(path, { method = "GET", body, host = "127.0.0.1" } = {}) 
   return { response, data: await response.json().catch(() => ({})) };
 }
 
-async function waitForOtp(email, afterLength = 0) {
-  for (let attempt = 0; attempt < 30; attempt += 1) {
-    const line = output.slice(afterLength).split("\n").findLast(value => value.includes(`${email} -> `));
-    const code = line?.match(/ -> (\d{6})$/)?.[1];
-    if (code) return code;
-    await delay(50);
-  }
-  assert.fail(`Development OTP was not logged for ${email}.\n${output}`);
-}
-
 async function registerWithVerifiedEmail({ name, email, role }) {
-  const outputStart = output.length;
   const roleProfile = role === "CLIENT"
     ? {
       companyName: "Test Company",
@@ -78,10 +70,14 @@ async function registerWithVerifiedEmail({ name, email, role }) {
     }
   });
   assert.equal(requested.response.status, 200, JSON.stringify(requested.data));
-  const otp = await waitForOtp(email, outputStart);
+  const user = await testPrisma.user.findUnique({ where: { email } });
+  await testPrisma.emailVerification.update({
+    where: { userId: user.id },
+    data: { otpHash: testOtpHash }
+  });
   const verified = await request("/api/auth/email-verification/verify", {
     method: "POST",
-    body: { email, otp }
+    body: { email, otp: testOtp }
   });
   assert.equal(verified.response.status, 200, JSON.stringify(verified.data));
   return { response: verified.response, data: verified.data };
@@ -175,20 +171,22 @@ test("recovery responses avoid account enumeration and reset tokens are single-u
     role: "CLIENT"
   });
   assert.equal(lockedUser.response.status, 200);
-  const otpStart = output.length;
   const firstRequest = await request("/api/auth/forgot-password/request", {
     method: "POST",
     body: { email: "locked@paypact-test.invalid" }
   });
   assert.deepEqual(firstRequest.data, unknown.data);
-  const otp = await waitForOtp("locked@paypact-test.invalid", otpStart);
-  const outputLengthAfterOtp = output.length;
+  const lockedDbUser = await testPrisma.user.findUnique({ where: { email: "locked@paypact-test.invalid" } });
+  await testPrisma.passwordResetOtp.updateMany({
+    where: { userId: lockedDbUser.id, channel: "email", usedAt: null },
+    data: { otpHash: testOtpHash }
+  });
+  const otp = testOtp;
   const resend = await request("/api/auth/forgot-password/request", {
     method: "POST",
     body: { email: "locked@paypact-test.invalid" }
   });
   assert.deepEqual(resend.data, unknown.data);
-  assert.equal(output.length, outputLengthAfterOtp);
 
   const wrongOtp = String((Number(otp) + 1) % 1_000_000).padStart(6, "0");
   await testPrisma.passwordResetOtp.updateMany({
@@ -218,12 +216,16 @@ test("recovery responses avoid account enumeration and reset tokens are single-u
     role: "FREELANCER"
   });
   assert.equal(resetUser.response.status, 200);
-  const resetOtpStart = output.length;
   await request("/api/auth/forgot-password/request", {
     method: "POST",
     body: { email: "reset@paypact-test.invalid" }
   });
-  const validOtp = await waitForOtp("reset@paypact-test.invalid", resetOtpStart);
+  const resetDbUser = await testPrisma.user.findUnique({ where: { email: "reset@paypact-test.invalid" } });
+  await testPrisma.passwordResetOtp.updateMany({
+    where: { userId: resetDbUser.id, channel: "email", usedAt: null },
+    data: { otpHash: testOtpHash }
+  });
+  const validOtp = testOtp;
   const verified = await request("/api/auth/forgot-password/verify", {
     method: "POST",
     body: { email: "reset@paypact-test.invalid", otp: validOtp }
